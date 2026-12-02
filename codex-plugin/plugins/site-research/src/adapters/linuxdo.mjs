@@ -1,21 +1,11 @@
 import { ORIGIN, validateRequest } from '../policy.mjs';
+import { htmlToText, int } from './shared.mjs';
+export { htmlToText, int } from './shared.mjs';
 
 const safeText = (value, max = 1000) => typeof value === 'string' ? value.slice(0, max) : '';
-const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-export function htmlToText(html) {
-  return safeText(html, 120000)
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '')
-    .replace(/<\/(p|div|li|pre|blockquote|h[1-6])\s*>|<br\s*\/?>/giu, '\n')
-    .replace(/<[^>]*>/gu, '')
-    .replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/giu, (match, key) => {
-      if (!key.startsWith('#')) return entities[key.toLowerCase()] ?? match;
-      const n = key[1].toLowerCase() === 'x' ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
-      return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd';
-    }).trim();
-}
-export function topicId(input) {
+function topicRef(input) {
   if (typeof input !== 'string') throw new Error('topic 必须是 Linux.do 帖子链接或数字 ID');
-  if (/^[1-9][0-9]{0,11}$/u.test(input)) return input;
+  if (/^[1-9][0-9]{0,11}$/u.test(input)) return { id: input, start: 1 };
   let url;
   try { url = new URL(input); } catch { throw new Error('INVALID_TOPIC_URL'); }
   if (url.origin !== ORIGIN || url.username || url.password || /[\\]/u.test(input)) throw new Error('INVALID_TOPIC_URL');
@@ -25,12 +15,10 @@ export function topicId(input) {
   const offset = numeric.test(parts[1] ?? '') ? 1 : 2;
   if (!numeric.test(parts[offset] ?? '') || parts.length > offset + 2 || parts.length < offset + 1
       || (parts.length === offset + 2 && !/^[1-9][0-9]{0,6}$/u.test(parts[offset + 1]))) throw new Error('INVALID_TOPIC_URL');
-  return parts[offset];
+  return { id: parts[offset], start: Number(parts[offset + 1] ?? 1) };
 }
-export function int(value, fallback, min, max) {
-  const n = value === undefined ? fallback : value;
-  if (!Number.isInteger(n) || n < min || n > max) throw new Error(`参数须为 ${min}–${max} 的整数`);
-  return n;
+export function topicId(input) {
+  return topicRef(input).id;
 }
 function post(row) {
   const body = htmlToText(row.cooked ?? row.blurb ?? '');
@@ -49,8 +37,8 @@ function post(row) {
     accepted_answer: row.accepted_answer === true,
   };
 }
-function topics(rows, limit) {
-  return rows.slice(0, limit).map(row => ({
+function topics(rows, limit, offset = 0) {
+  return rows.slice(offset, offset + limit).map(row => ({
     id: row.id, title: safeText(row.title, 400), url: `${ORIGIN}/t/${row.id}`,
     posts_count: row.posts_count, created_at: safeText(row.created_at, 50),
     last_posted_at: safeText(row.last_posted_at, 50),
@@ -60,14 +48,17 @@ function topics(rows, limit) {
 export function plan(operation, args) {
   let path;
   const limit = int(args.limit, 10, 1, 20);
-  let id, start;
+  let id, start, page, offset;
   if (operation === 'account') path = '/session/current.json';
   else if (operation === 'search') {
     if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 500) throw new Error('query 须为 1–500 字符');
-    const page = int(args.page, 1, 1, 100);
+    page = int(args.page, 1, 1, 100);
+    offset = int(args.offset, 0, 0, 100000);
     path = `/search.json?${new URLSearchParams({ q: args.query, page: String(page) })}`;
   } else if (operation === 'read') {
-    id = topicId(args.topic); start = int(args.start_post, 1, 1, 9999999);
+    const ref = topicRef(args.ref ?? args.topic);
+    id = ref.id;
+    start = int(args.start_post, ref.start, 1, 9999999);
     path = `/t/${id}/${start}.json`;
   } else if (operation === 'latest') {
     const filter = args.filter ?? 'latest';
@@ -84,9 +75,15 @@ export function plan(operation, args) {
     }
     if (operation === 'search') {
       if (!Array.isArray(data.topics) || !Array.isArray(data.posts)) throw new Error('INVALID_SEARCH_RESPONSE');
-      return { topics: topics(data.topics, limit), matches: data.posts.slice(0, limit).map(post),
-        more_available: data.grouped_search_result?.more_full_page_results === true || data.topics.length > limit || data.posts.length > limit,
-        page: args.page ?? 1, scope: '当前账号可访问的搜索结果；未读取所有匹配帖正文' };
+      const end = offset + limit;
+      const moreOnPage = end < Math.max(data.topics.length, data.posts.length);
+      const morePages = data.grouped_search_result?.more_full_page_results === true;
+      let next = null;
+      if (moreOnPage && end <= 100000) next = { page, offset: end };
+      else if (!moreOnPage && morePages && page < 100) next = { page: page + 1, offset: 0 };
+      return { topics: topics(data.topics, limit, offset), matches: data.posts.slice(offset, end).map(post),
+        more_available: moreOnPage || morePages, page, offset, next,
+        scope: '当前账号可访问的搜索结果；未读取所有匹配帖正文' };
     }
     if (operation === 'latest') {
       if (!Array.isArray(data.topic_list?.topics)) throw new Error('INVALID_TOPIC_LIST');
@@ -106,4 +103,5 @@ export function plan(operation, args) {
       scope: '单次帖子窗口；next_post 非空时应继续读取，不能称为已读完整帖' };
   } };
 }
-export const linuxdo = { id: 'linuxdo', name: 'Linux.do', origin: ORIGIN, auth: 'dedicated-browser-session', read_only: true, plan };
+export const linuxdo = { id: 'linuxdo', name: 'Linux.do', origin: ORIGIN, auth: 'dedicated-browser-session',
+  capabilities: ['search', 'read', 'latest', 'account'], transport: 'dedicated-browser', read_only: true, plan };

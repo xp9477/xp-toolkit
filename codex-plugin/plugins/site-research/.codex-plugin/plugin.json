@@ -1,7 +1,7 @@
 {
   "name": "site-research",
-  "version": "0.2.0",
-  "description": "无需扩展或配对码，首次浏览器登录后持久化会话，只读检索 Linux.do。",
+  "version": "0.3.0",
+  "description": "检索 Linux.do 论坛与 Appstorrent 软件目录。",
   "author": {
     "name": "xp9477"
   },
@@ -10,14 +10,15 @@
     "research",
     "forums",
     "linuxdo",
+    "appstorrent",
     "solutions"
   ],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Site Research · 站点检索",
-    "shortDescription": "使用本人登录会话检索 Linux.do 帖子和解决方案",
-    "longDescription": "插件专用 Chrome 配置，不接管日常浏览器。不导出 Cookie；首次手动登录后复用会话，支持只读搜索与读帖。",
+    "shortDescription": "查 Linux.do 帖子，按功能找 Mac 软件",
+    "longDescription": "使用专用 Chrome 会话检索 Linux.do。Appstorrent 支持匿名搜索软件名称和描述，按详情核对功能及兼容性。",
     "developerName": "xp9477",
     "category": "Productivity",
     "capabilities": [
@@ -25,7 +26,8 @@
     ],
     "defaultPrompt": [
       "在 Linux.do 搜索这个问题的解决方案",
-      "读取并总结这个 Linux.do 帖子，保留来源链接"
+      "读取并总结这个 Linux.do 帖子，保留来源链接",
+      "在 Appstorrent 找能查昨天剪贴板记录的 Mac 软件，核对功能并给出来源"
     ]
   }
 }

@@ -1,8 +1,7 @@
 # Codex 个人插件
 
-xp-toolkit 的本机个人插件市场，不是公开插件商店。当前插件：
-[Site Research](plugins/site-research/README.md)，首先支持 Linux.do 的信息和解决方案只读检索。
-**0.2.0 起不需要浏览器扩展、不需要配对码。** 首次在插件专用 Chrome 窗口登录，后续复用会话。
+xp-toolkit 的本机个人插件市场目前提供 [Site Research](plugins/site-research/README.md)。
+可以用它检索 Linux.do 的信息和解决方案，也可以按名称或功能搜索 Appstorrent 的 Mac 软件。
 
 ## 本机安装
 
@@ -14,12 +13,12 @@ codex plugin add site-research@xp-toolkit-personal
 npm --prefix codex-plugin/plugins/site-research run install-runtime
 ```
 
-要求支持插件命令的 Codex、Node.js >=22、npm 和已安装的 Google Chrome。
-运行时安装只下载锁定版本的 `playwright-core`，不下载浏览器、不执行依赖安装脚本。
+要求支持插件命令的 Codex 和 Node.js >=22。最后一条命令和 Google Chrome 仅用于 Linux.do，
+Appstorrent 可以在安装插件后直接试。运行时安装只下载锁定版本的 `playwright-core`。
 缓存位于用户私有状态目录，不提交到仓库。注册市场不会向公开目录发布插件。
 
-重启或新开 Codex 聊天，输入“用 Site Research 打开 Linux.do 登录窗口”。自己在打开的专用窗口
-登录/验证即可；后续直接给帖子链接或提出检索问题。浏览器窗口打开不等于账号已登录。
+在新聊天可以试“用 Site Research 在 Appstorrent 找一款能搜索剪贴板历史的 Mac 软件，给我详情页”。
+使用 Linux.do 时，在聊天中输入“用 Site Research 打开 Linux.do 登录窗口”，自己在专用窗口登录。
 
 也可在自己的终端运行：
 

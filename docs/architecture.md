@@ -184,13 +184,14 @@ unsafe opt-in。
 `codex-plugin/` 是独立本地插件市场。`plugins/site-research/` 包含插件清单、Skills、Node stdio MCP、
 锁定的 Playwright Core 依赖和专用浏览器会话；不依赖青龙、顶层 Skills 或浏览器扩展。
 
-信任路径是 Codex → stdio MCP → 自动鉴权的 IPv4 loopback 浏览器服务 → 专用 Chrome 配置。
+Linux.do 读取路径是 Codex → stdio MCP → 自动鉴权的 IPv4 loopback 浏览器服务 → 专用 Chrome 配置。
 本机服务密钥由程序管理，不让用户复制配对码；网站登录由用户在独立窗口完成，不接管日常 Chrome 配置。
 浏览器使用进程管道控制，不开放浏览器调试 TCP 端口。密码/Cookie 不导出，专用 profile 包含敏感会话数据，
 保存在用户私有目录且不入库。读取在 CDP isolated world 完成，站点请求只允许白名单 GET，正文投影后才返回模型。
 
 0.2.0 删除旧扩展源码，新服务使用 47832，避免与旧 47831 桥接混淆；不自动删除用户的旧扩展/登录状态。
-站点读取仍可能更新访问记录。新站点必须同时实现适配器、origin/端点策略、会话隔离和行为测试。
+0.3.0 增加 Appstorrent，stdio MCP 通过站点适配器校验目标路径，匿名获取 HTML 并投影搜索和详情字段。
+这条路径不启动浏览器。站点读取仍可能更新访问记录。新站点提供适配器、端点策略和行为测试；需要账号时增加会话隔离。
 
 CI 发现插件离线测试、包入口/版本/市场/锁文件检查；锁定 npm 依赖受审计与 Dependabot 维护。
 `test:browser` 用临时浏览器配置和本地 fixture 验证真实浏览器隔离执行、登录会话重启复用，

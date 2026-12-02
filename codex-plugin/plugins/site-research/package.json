@@ -1,9 +1,9 @@
 {
   "name": "@xp-toolkit/codex-site-research",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Read-only forum research using an isolated persistent browser; no extension or pairing",
+  "description": "Read-only research for Linux.do discussions and Appstorrent software",
   "engines": {
     "node": ">=22"
   },

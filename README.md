@@ -10,7 +10,7 @@
 | `proxy/clash/` | Clash 规则 |
 | `proxy/loon/` | Loon 规则、插件、脚本 |
 | `skills/` | 自建 Codex / Agent Skills |
-| `codex-plugin/` | Codex 个人插件市场；Site Research 首先支持 Linux.do 只读账号检索 |
+| `codex-plugin/` | Codex 个人插件市场；Site Research 检索 Linux.do 论坛和 Appstorrent 软件 |
 | `raycast/` | 预留：Raycast 插件 |
 | [`scriptable/`](./scriptable/) | iOS Scriptable 版 AI 余量小组件（推荐） |
 | `scripting/` | 原 iOS Scripting 版 AI 余量小组件 |
