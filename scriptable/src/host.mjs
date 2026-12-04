@@ -35,7 +35,7 @@ async function loadJSON(url, opts = {}) {
   }
 }
 
-// The shared fetchers use this for user-facing errors. Never show upstream bodies,
+// The quota client uses this for user-facing errors. Never show upstream bodies,
 // exception messages or account data returned as part of an error.
 function friendlyHttpError(error) {
   if (error.statusCode === 401 || error.statusCode === 403) return "上游账号授权失败";
@@ -77,6 +77,8 @@ function removeCache(cfg) {
   const path = cachePath(fm, cfg);
   if (fm.fileExists(path)) fm.remove(path);
 }
+
+const { fetchAll } = createQuotaClient(loadJSON, friendlyHttpError);
 
 async function loadQuota(cfg, force = false) {
   if (!cfg) return { state: "未配置", services: {} };
@@ -210,20 +212,24 @@ function addSmallRow(parent, id, name, quota) {
   row.centerAlignContent();
   const left = row.addStack();
   left.layoutVertically();
+  left.spacing = 2;
   text(left, serviceLabel(name, quota), 11, ink(), true);
   const pct = quota?.remainingPct;
   if (Number.isFinite(quota?.remaining5hPct)) {
     resetLine(left, `5h ${pctLabel(quota.remaining5hPct)}%`, quota.reset5hAt, quota.reset5hHint);
-  } else if (quota) resetLine(left, "重置", quota.resetAt, quota.resetHint);
+  }
+  if (quota && (Number.isFinite(quota.resetAt) || quota.resetHint)) {
+    resetLine(left, "主额度重置", quota.resetAt, quota.resetHint);
+  }
   row.addSpacer(4);
   row.addSpacer();
   const right = row.addStack();
   right.layoutVertically();
   right.spacing = 2;
-  const value = text(right, Number.isFinite(pct) ? `${pctLabel(pct)}%` : "—", 14,
+  const value = text(right, Number.isFinite(pct) ? `${pctLabel(pct)}%` : "—", 19,
     Number.isFinite(pct) ? accent(id, pct) : muted(), true);
   value.rightAlignText();
-  bar(right, id, pct, 35);
+  bar(right, id, pct, 41);
 }
 
 function addAccounts(parent, snapshot, limit) {
@@ -299,11 +305,13 @@ function renderWidget(snapshot, family, parameter = "", configured = true) {
   header.spacing = 4;
   text(header, "AI Quota", small ? 12 : 14, ink(), true);
   header.addSpacer();
-  text(header, state, 9, muted());
   const at = Math.max(...Object.values(services).map((s) => s.at), 0);
-  if (at) dateLabel(header, at, small);
+  if (!small) {
+    text(header, state, 9, muted());
+    if (at) dateLabel(header, at);
+  }
   if (!configured) {
-    text(panel, "请在 Scriptable 中运行脚本填写 CPA", 11, muted());
+    text(panel, small ? "运行脚本配置 CPA" : "请在 Scriptable 中运行脚本填写 CPA", 11, muted());
     widget.url = URLScheme.forRunningScript();
     return widget;
   }
@@ -333,7 +341,16 @@ function renderWidget(snapshot, family, parameter = "", configured = true) {
     if (family === "large" || family.startsWith("extraLarge")) addAccounts(panel, snapshot, family === "large" ? 5 : 8);
   }
   panel.addSpacer();
-  if (snapshot.note && !small) text(panel, snapshot.note, 9, muted());
+  if (small) {
+    const footer = panel.addStack();
+    footer.centerAlignContent();
+    text(footer, state, 9, muted());
+    if (at) {
+      footer.addSpacer();
+      dateLabel(footer, at, true);
+    }
+  }
+  if (snapshot.note) text(panel, snapshot.note, 9, muted());
   return widget;
 }
 
@@ -409,7 +426,7 @@ async function main() {
   }
   if (args.widgetAction) return;
   if (config.runsInWidget) {
-    const family = FAMILIES.includes(config.widgetFamily) ? config.widgetFamily : "medium";
+    const family = FAMILIES.includes(config.widgetFamily) ? config.widgetFamily : "small";
     Script.setWidget(renderWidget(await loadQuota(cfg), family, args.widgetParameter, Boolean(cfg)));
   } else if (config.runsInApp) {
     await runInApp(cfg);

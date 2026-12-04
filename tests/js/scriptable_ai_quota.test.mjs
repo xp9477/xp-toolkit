@@ -250,15 +250,37 @@ test("lock screen is display only; circular family defaults to the lowest quota"
   assert.equal(h.requests.length, 4);
 });
 
-test("large families render account names; small keeps a compact clock", async () => {
+test("large families render account names", async () => {
   const h = host();
   for (const family of ["large", "extraLarge", "extraLargePortrait"]) {
     const widget = await h.run({ family });
     assert.match(labels(widget), /账号明细.*gpt-1.*google.*gpt-2/);
   }
-  const small = await h.run({ family: "small" });
-  assert.ok(walk(small).some((node) => node.style === "clock"));
-  assert.doesNotMatch(labels(small), /gpt-1/);
+});
+
+test("small layout prioritizes the two quota rows, keeps both reset windows, and refreshes in place", async () => {
+  const h = host();
+  const options = { family: "small" };
+  const widget = await h.run(options);
+  const [panel] = widget.children;
+  const [header, gpt, gemini, footer] = panel.children;
+  assert.match(labels(header), /AI Quota.*↻/);
+  assert.equal(panel.control.id, REFRESH);
+  assert.match(labels(gpt), /ChatGPT.*5h 80%.*主额度重置.*60%/);
+  assert.match(labels(gemini), /Gemini.*5h 80%.*92%/);
+  assert.doesNotMatch(labels(gemini), /满/);
+  assert.ok(walk(gpt).some((node) => node.style === "relative"));
+  assert.ok(walk(gpt).some((node) => node.progress?.value === 60));
+  assert.match(labels(footer), /已更新/);
+  assert.ok(walk(footer).some((node) => node.style === "clock"));
+  assert.doesNotMatch(labels(widget), /账号明细|gpt-1/);
+  assert.equal(labels(await h.run({ family: null })), labels(widget));
+
+  await h.run({ ...options, widgetAction: { id: REFRESH } });
+  assert.equal(h.requests.length, 8);
+  h.mode("offline");
+  await h.run({ ...options, widgetAction: { id: REFRESH } });
+  assert.match(labels(await h.run(options)), /ChatGPT · 缓存.*Gemini · 缓存.*连接失败或超时/);
 });
 
 test("older hosts fall back to a button, then the app link", async () => {

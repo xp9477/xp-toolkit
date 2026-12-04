@@ -1,18 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import * as api from "../../scripting/ai-quota/api.ts";
-
-test("configuration requires both CPA address and key", () => {
-  assert.equal(
-    api.hasAnyAuth({ cpaBaseUrl: "https://cpa.example", cpaApiKey: "key" }),
-    true
-  );
-  assert.equal(api.hasAnyAuth({ cpaBaseUrl: "", cpaApiKey: "key" }), false);
-  assert.equal(
-    api.hasAnyAuth({ cpaBaseUrl: "https://cpa.example", cpaApiKey: "" }),
-    false
-  );
-});
+import * as api from "../../scriptable/src/quota.mjs";
 
 test("CPA address accepts explicit HTTP and HTTPS endpoints", () => {
   assert.equal(
@@ -24,20 +12,8 @@ test("CPA address accepts explicit HTTP and HTTPS endpoints", () => {
   assert.equal(api.normalizeCpaBaseUrl("http://cpa.internal"), "http://cpa.internal");
   assert.throws(() => api.normalizeCpaBaseUrl("https://user@cpa.example"), /纯主机地址/);
   assert.throws(() => api.normalizeCpaBaseUrl("https://cpa.example/path"), /纯主机地址/);
-  assert.equal(api.hasAnyAuth({ cpaBaseUrl: "http://cpa.internal", cpaApiKey: "secret" }), true);
-});
-
-test("cache scope changes without exposing the raw key", () => {
-  const first = api.cacheScope({
-    cpaBaseUrl: "https://a.example",
-    cpaApiKey: "secret-a",
-  });
-  const second = api.cacheScope({
-    cpaBaseUrl: "https://a.example",
-    cpaApiKey: "secret-b",
-  });
-  assert.notEqual(first, second);
-  assert.doesNotMatch(first, /secret/);
+  assert.throws(() => api.normalizeCpaBaseUrl("https://cpa.example?query=1"), /纯主机地址/);
+  assert.throws(() => api.normalizeCpaBaseUrl("https://cpa.example:65536"), /端口无效/);
 });
 
 test("auth index zero is valid", () => {
@@ -124,80 +100,6 @@ test("remaining percent averages across accounts without counting them", () => {
   assert.equal(single.extra, "");
 });
 
-function installHost(entries = {}) {
-  const box = { ...entries };
-  globalThis.Storage = {
-    get(key) {
-      return Object.prototype.hasOwnProperty.call(box, key) ? box[key] : null;
-    },
-    set(key, value) {
-      box[key] = value;
-      return true;
-    },
-    remove(key) {
-      delete box[key];
-    },
-  };
-  globalThis.Keychain = { get() { return null; }, set() {} };
-  globalThis.Widget = { parameter: "" };
-  return box;
-}
-
-test("refresh flag expires so a crashed reload cannot stick", () => {
-  installHost();
-  assert.equal(api.isRefreshing(), false);
-  api.setRefreshing(true);
-  assert.equal(api.isRefreshing(), true);
-  api.setRefreshing(false);
-  assert.equal(api.isRefreshing(), false);
-  assert.equal(api.isRefreshing(Date.now()), false);
-
-  const started = Date.now() - api.REFRESHING_TTL_MS - 1000;
-  installHost({ [api.REFRESHING_KEY]: started });
-  assert.equal(api.isRefreshing(), false);
-  assert.equal(api.isRefreshing(started + 1000), true);
-});
-
-test("cached quota can be shown without a network fetch, even after the TTL", () => {
-  const cfg = { cpaBaseUrl: "https://cpa.example", cpaApiKey: "secret" };
-  const fetchedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-  installHost({
-    [api.KEY.cpaBase]: cfg.cpaBaseUrl,
-    [api.KEY.cpaKey]: cfg.cpaApiKey,
-    [api.CACHE_KEY]: {
-      scope: api.cacheScope(cfg),
-      savedAt: fetchedAt,
-      data: {
-        fetchedAt,
-        chatgpt: { remainingPct: 50 },
-        gemini: { remainingPct: 60 },
-      },
-    },
-  });
-  const cached = api.readCachedQuota();
-  assert.equal(cached.isCached, true);
-  assert.equal(cached.fetchedAt, fetchedAt);
-  assert.equal(cached.chatgpt.remainingPct, 50);
-  assert.equal(cached.gemini.remainingPct, 60);
-
-  installHost({
-    [api.KEY.cpaBase]: cfg.cpaBaseUrl,
-    [api.KEY.cpaKey]: cfg.cpaApiKey,
-    [api.CACHE_KEY]: {
-      scope: "other",
-      savedAt: fetchedAt,
-      data: { fetchedAt, chatgpt: {}, gemini: {} },
-    },
-  });
-  assert.equal(api.readCachedQuota(), null);
-});
-
-test("service tap URLs directly target native app schemes", () => {
-  assert.equal(api.serviceTapURL("chatgpt"), "com.openai.chat://");
-  assert.equal(api.serviceTapURL("gemini"), "googlegemini://");
-  assert.equal(api.serviceTapURL("unknown"), "com.openai.chat://");
-});
-
 test("reset hint chooses the earliest/fastest refreshing account", () => {
   const now = Date.now();
   const res = api.averageServices([
@@ -252,6 +154,16 @@ test("averageServices computes 5-hour averages and earliest 5h cooldown", () => 
   assert.equal(res.reset5hHint, "1小时后");
 });
 
+test("a short window without a reset date is not reported as full", () => {
+  const quota = (remaining5hPct, reset5hHint = null) => ({
+    ok: true, remainingPct: 60, remaining5hPct, reset5hHint,
+  });
+  const partial = api.averageServices([quota(60), quota(100, "满")]);
+  assert.equal(partial.remaining5hPct, 80);
+  assert.equal(partial.reset5hHint, null);
+  assert.equal(api.averageServices([quota(100, "满")]).reset5hHint, "满");
+});
+
 test("Google parser uses the Gemini group and ignores a full Claude/GPT group", () => {
   const parsed = api.parseAntigravity({
     groups: [
@@ -292,85 +204,9 @@ test("Google parser rejects a Claude-only summary instead of showing 100%", () =
   );
 });
 
-test("unconfigured quota contains only ChatGPT and Gemini", async () => {
-  installHost();
-  const data = await api.fetchQuotaData();
-  assert.equal(data.chatgpt.ok, false);
-  assert.equal(data.gemini.ok, false);
-  assert.equal("grok" in data, false);
-  assert.deepEqual(Object.keys(api.URLS), ["chatgpt", "gemini"]);
-});
-
-test("legacy cache retains supported quotas without Grok or its warnings", async (t) => {
-  const cfg = { cpaBaseUrl: "https://cpa.example", cpaApiKey: "secret" };
-  const fetchedAt = new Date().toISOString();
-  const legacyData = {
-    fetchedAt,
-    grok: { remainingPct: 40 },
-    chatgpt: { remainingPct: 50, ok: true },
-    gemini: { remainingPct: 60, ok: true },
-    errors: ["SuperGrok: CPA 未找到 Grok 认证", "Grok: 登录已过期", "Gemini: 登录已过期"],
-  };
-  const box = installHost({
-    [api.KEY.cpaBase]: cfg.cpaBaseUrl,
-    [api.KEY.cpaKey]: cfg.cpaApiKey,
-    [api.CACHE_KEY]: { scope: api.cacheScope(cfg), savedAt: fetchedAt, data: legacyData },
-  });
-  t.mock.method(globalThis, "fetch", () => {
-    assert.fail("reading a fresh cache must not fetch the network");
-  });
-  for (const data of [api.readCachedQuota(), await api.fetchQuotaData()]) {
-    assert.equal(data.isCached, true);
-    assert.equal(data.chatgpt.remainingPct, 50);
-    assert.equal(data.gemini.remainingPct, 60);
-    assert.equal("grok" in data, false);
-    assert.deepEqual(data.errors, ["Gemini: 登录已过期"]);
-  }
-  box[api.CACHE_KEY] = JSON.stringify({ scope: api.cacheScope(cfg), savedAt: fetchedAt, data: legacyData });
-  assert.equal("grok" in api.readCachedQuota(), false);
-});
-
-test("forced refresh requests and caches only ChatGPT and Gemini even with xAI auth", async (t) => {
-  const cfg = { cpaBaseUrl: "https://cpa.example", cpaApiKey: "secret" };
-  const box = installHost({ [api.KEY.cpaBase]: cfg.cpaBaseUrl, [api.KEY.cpaKey]: cfg.cpaApiKey });
-  const calls = [];
-  t.mock.method(globalThis, "fetch", async (url, options) => {
-    if (url.endsWith("/auth-files")) {
-      return Response.json({ files: [
-        { provider: "xai", name: "grok.json", auth_index: 9 },
-        { provider: "codex", name: "chatgpt.json", auth_index: 1 },
-        { provider: "antigravity", name: "gemini.json", auth_index: 2 },
-      ] });
-    }
-    assert.equal(url, `${cfg.cpaBaseUrl}/v0/management/api-call`);
-    const request = JSON.parse(options.body);
-    calls.push(request);
-    const responses = {
-      "https://chatgpt.com/backend-api/wham/usage": {
-        plan_type: "plus",
-        rate_limit: { primary_window: { used_percent: 30, limit_window_seconds: 604800 } },
-      },
-      "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary": {
-        groups: [{ displayName: "Gemini Models", buckets: [
-          { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.6 },
-        ] }],
-      },
-    };
-    assert.ok(Object.hasOwn(responses, request.url), `unexpected provider request: ${request.url}`);
-    return Response.json({ status_code: 200, body: responses[request.url] });
-  });
-  const data = await api.fetchQuotaData(true);
-  assert.equal(data.chatgpt.remainingPct, 70);
-  assert.equal(data.gemini.remainingPct, 60);
-  assert.deepEqual(data.errors, []);
-  assert.deepEqual(calls.map((call) => call.auth_index).sort(), ["1", "2"]);
-  assert.equal("grok" in data, false);
-  assert.equal("grok" in box[api.CACHE_KEY].data, false);
-});
-
-test("missing supported credentials never adds a Grok warning", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => Response.json({ files: [] }));
-  const data = await api.fetchAll({ cpaBaseUrl: "https://cpa.example", cpaApiKey: "secret" });
+test("missing supported credentials never adds a Grok warning", async () => {
+  const client = api.createQuotaClient(async () => ({ files: [] }), (error) => error.message);
+  const data = await client.fetchAll({ cpaBaseUrl: "https://cpa.example", cpaApiKey: "fixture-key" });
   assert.equal(data.errors.length, 2);
   assert.ok(data.errors.every((error) => /^(ChatGPT|Gemini):/.test(error)));
   assert.equal("grok" in data, false);
