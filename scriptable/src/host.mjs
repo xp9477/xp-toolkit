@@ -149,26 +149,27 @@ function dateLabel(parent, ms, clock = false) {
   node.minimumScaleFactor = 0.75;
 }
 
-function bar(parent, id, pct, width, style = "linear") {
-  if (!Number.isFinite(pct)) return;
+function bar(parent, id, pct, width, style = "linear", thickness = 4) {
+  const known = Number.isFinite(pct);
+  if (!known && style !== "linear") return null;
   const color = accent(id, pct);
   const track = Color.dynamic(new Color("e1e8f2"), new Color("354157"));
-  if (typeof parent.addProgress === "function") {
-    const progress = parent.addProgress(pct, { style, progressColor: color, trackColor: track, thickness: 4 });
-    progress.size = new Size(width, style === "linear" ? 4 : width);
+  if (known && typeof parent.addProgress === "function") {
+    const progress = parent.addProgress(pct, { style, progressColor: color, trackColor: track, thickness });
+    progress.size = new Size(width, style === "linear" ? thickness : width);
     return progress;
   }
   // Older Scriptable: a linear stack still shows the actual fill, including 0%.
   if (style !== "linear") return null;
   const line = parent.addStack();
-  line.size = new Size(width, 4);
+  line.size = new Size(width, thickness);
   line.backgroundColor = track;
-  line.cornerRadius = 2;
-  if (pct > 0) {
+  line.cornerRadius = thickness / 2;
+  if (known && pct > 0) {
     const fill = line.addStack();
-    fill.size = new Size(width * pct / 100, 4);
+    fill.size = new Size(width * pct / 100, thickness);
     fill.backgroundColor = color;
-    fill.cornerRadius = 2;
+    fill.cornerRadius = thickness / 2;
   }
   line.addSpacer();
 }
@@ -196,7 +197,7 @@ function addColumn(parent, id, name, quota, accessory = false) {
   const pct = quota?.remainingPct;
   text(col, Number.isFinite(pct) ? `${pctLabel(pct)}%` : "—", accessory ? 15 : 25,
     Number.isFinite(pct) ? accent(id, pct) : muted(), true);
-  bar(col, id, pct, accessory ? 52 : 92);
+  if (Number.isFinite(pct)) bar(col, id, pct, accessory ? 52 : 92);
   if (!accessory) {
     if (!quota) text(col, "暂无数据", 9, muted());
     else resetLine(col, "重置", quota.resetAt, quota.resetHint);
@@ -210,26 +211,107 @@ function addColumn(parent, id, name, quota, accessory = false) {
 function addSmallRow(parent, id, name, quota) {
   const row = parent.addStack();
   row.centerAlignContent();
+  row.cornerRadius = 10;
+  row.setPadding(4, 8, 4, 8);
+  row.backgroundColor = id === "chatgpt"
+    ? Color.dynamic(new Color("e8f3ed"), new Color("1b2c26"))
+    : Color.dynamic(new Color("ebeffa"), new Color("242a41"));
+
   const left = row.addStack();
   left.layoutVertically();
   left.spacing = 2;
-  text(left, serviceLabel(name, quota), 11, ink(), true);
-  const pct = quota?.remainingPct;
-  if (Number.isFinite(quota?.remaining5hPct)) {
-    resetLine(left, `5h ${pctLabel(quota.remaining5hPct)}%`, quota.reset5hAt, quota.reset5hHint);
-  }
-  if (quota && (Number.isFinite(quota.resetAt) || quota.resetHint)) {
-    resetLine(left, "主额度重置", quota.resetAt, quota.resetHint);
-  }
+  text(left, name, 12, ink(), true);
+  const known = Number.isFinite(quota?.remainingPct);
+  const short = Number.isFinite(quota?.remaining5hPct) ? `5h ${pctLabel(quota.remaining5hPct)}%` : "";
+  const qualifier = quota?.stale ? "缓存" : quota?.partial ? "部分" : "";
+  const detail = [qualifier, short].filter(Boolean).join(" · ");
+  if (detail) text(left, detail, 9, muted());
+  else if (known && Number.isFinite(quota.resetAt)) resetLine(left, "重置", quota.resetAt, quota.resetHint);
+  else text(left, known ? quota.resetHint || "主额度" : "无数据", 9, muted());
+
   row.addSpacer(4);
   row.addSpacer();
-  const right = row.addStack();
-  right.layoutVertically();
-  right.spacing = 2;
-  const value = text(right, Number.isFinite(pct) ? `${pctLabel(pct)}%` : "—", 19,
-    Number.isFinite(pct) ? accent(id, pct) : muted(), true);
-  value.rightAlignText();
-  bar(right, id, pct, 41);
+  const metric = row.addStack();
+  metric.layoutVertically();
+  metric.spacing = 1;
+  const number = metric.addStack();
+  number.bottomAlignContent();
+  number.size = new Size(46, 0);
+  number.addSpacer();
+  const value = text(number, known ? pctLabel(quota.remainingPct) : "—", 20,
+    known ? accent(id, quota.remainingPct) : muted());
+  value.font = Font.semiboldMonospacedSystemFont(20);
+  if (known) {
+    number.addSpacer(1);
+    const unit = number.addStack();
+    unit.setPadding(0, 0, 3, 0);
+    text(unit, "%", 9, muted(), true);
+  }
+  bar(metric, id, quota?.remainingPct, 46, "linear", 3);
+}
+
+function setRefreshAction(widget, panel, header) {
+  if (typeof panel.setAction === "function") {
+    panel.setAction("刷新 AI 余量", { id: REFRESH_ACTION });
+    return true;
+  }
+  if (typeof header.addButton === "function") header.addButton("刷新", { id: REFRESH_ACTION });
+  else widget.url = URLScheme.forRunningScript();
+  return false;
+}
+
+function renderSmall(widget, snapshot, configured) {
+  widget.backgroundColor = Color.dynamic(new Color("f9faf7"), new Color("141a20"));
+  widget.setPadding(9, 10, 9, 10);
+  const panel = widget.addStack();
+  panel.layoutVertically();
+  const header = panel.addStack();
+  header.centerAlignContent();
+  text(header, "AI 余量", 13, ink(), true);
+  header.addSpacer();
+  if (configured && setRefreshAction(widget, panel, header)) {
+    const badge = header.addStack();
+    badge.centerAlignContent();
+    badge.size = new Size(19, 19);
+    badge.cornerRadius = 10;
+    badge.backgroundColor = Color.dynamic(new Color("e8ece8"), new Color("283238"));
+    badge.addSpacer();
+    text(badge, "↻", 12, ink(), true);
+    badge.addSpacer();
+  }
+  panel.addSpacer(4);
+  panel.addSpacer();
+
+  if (configured) {
+    const rows = panel.addStack();
+    rows.layoutVertically();
+    rows.spacing = 5;
+    for (const [id, name] of SERVICES) addSmallRow(rows, id, name, snapshot.services[id]);
+  } else {
+    text(panel, "尚未配置 CPA", 12, ink(), true);
+    panel.addSpacer(3);
+    text(panel, "点此打开脚本设置", 10, muted());
+    widget.url = URLScheme.forRunningScript();
+  }
+
+  panel.addSpacer();
+  const footer = panel.addStack();
+  footer.centerAlignContent();
+  footer.spacing = 4;
+  const fresh = snapshot.state === "已更新";
+  const statusColor = fresh ? Color.dynamic(new Color("197551"), new Color("8adbb2"))
+    : configured ? Color.dynamic(new Color("946000"), new Color("f6c26c")) : muted();
+  const dot = footer.addStack();
+  dot.size = new Size(5, 5);
+  dot.cornerRadius = 3;
+  dot.backgroundColor = statusColor;
+  text(footer, snapshot.note || snapshot.state, 9, muted());
+  const at = Math.max(...Object.values(snapshot.services).map((s) => s.at), 0);
+  if (at) {
+    footer.addSpacer();
+    dateLabel(footer, at, true);
+  }
+  return widget;
 }
 
 function addAccounts(parent, snapshot, limit) {
@@ -294,62 +376,37 @@ function renderWidget(snapshot, family, parameter = "", configured = true) {
     return widget;
   }
 
-  const small = family === "small";
+  if (family === "small") return renderSmall(widget, snapshot, configured);
+
   widget.backgroundColor = Color.dynamic(new Color("f5f8ff"), new Color("141c2c"));
-  widget.setPadding(small ? 10 : 12, small ? 10 : 13, small ? 10 : 12, small ? 10 : 13);
+  widget.setPadding(12, 13, 12, 13);
   const panel = widget.addStack();
   panel.layoutVertically();
-  panel.spacing = small ? 4 : 5;
+  panel.spacing = 5;
   const header = panel.addStack();
   header.centerAlignContent();
   header.spacing = 4;
-  text(header, "AI Quota", small ? 12 : 14, ink(), true);
+  text(header, "AI Quota", 14, ink(), true);
   header.addSpacer();
   const at = Math.max(...Object.values(services).map((s) => s.at), 0);
-  if (!small) {
-    text(header, state, 9, muted());
-    if (at) dateLabel(header, at);
-  }
+  text(header, state, 9, muted());
+  if (at) dateLabel(header, at);
   if (!configured) {
-    text(panel, small ? "运行脚本配置 CPA" : "请在 Scriptable 中运行脚本填写 CPA", 11, muted());
+    text(panel, "请在 Scriptable 中运行脚本填写 CPA", 11, muted());
     widget.url = URLScheme.forRunningScript();
     return widget;
   }
-  // On current Scriptable the card itself is the in-place refresh target.
-  if (typeof panel.setAction === "function") {
-    panel.setAction("刷新 AI 余量", { id: REFRESH_ACTION });
-    text(header, "↻", 12, muted(), true);
-  } else if (typeof header.addButton === "function") {
-    header.addButton("刷新", { id: REFRESH_ACTION });
-  } else {
-    widget.url = URLScheme.forRunningScript();
-  }
+  if (setRefreshAction(widget, panel, header)) text(header, "↻", 12, muted(), true);
 
   panel.addSpacer();
-  if (small) {
-    SERVICES.forEach(([id, name], i) => {
-      if (i > 0) panel.addSpacer();
-      addSmallRow(panel, id, name, services[id]);
-    });
-  } else {
-    const row = panel.addStack();
-    row.topAlignContent();
-    SERVICES.forEach(([id, name], i) => {
-      if (i > 0) row.addSpacer();
-      addColumn(row, id, name, services[id]);
-    });
-    if (family === "large" || family.startsWith("extraLarge")) addAccounts(panel, snapshot, family === "large" ? 5 : 8);
-  }
+  const row = panel.addStack();
+  row.topAlignContent();
+  SERVICES.forEach(([id, name], i) => {
+    if (i > 0) row.addSpacer();
+    addColumn(row, id, name, services[id]);
+  });
+  if (family === "large" || family.startsWith("extraLarge")) addAccounts(panel, snapshot, family === "large" ? 5 : 8);
   panel.addSpacer();
-  if (small) {
-    const footer = panel.addStack();
-    footer.centerAlignContent();
-    text(footer, state, 9, muted());
-    if (at) {
-      footer.addSpacer();
-      dateLabel(footer, at, true);
-    }
-  }
   if (snapshot.note) text(panel, snapshot.note, 9, muted());
   return widget;
 }

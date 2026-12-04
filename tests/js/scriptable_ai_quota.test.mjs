@@ -69,11 +69,12 @@ function host({ configured = true, actionSupport = true, buttonSupport = true } 
       node.progress = { value, ...options };
       return node;
     }
-    addSpacer() {}
-    centerAlignContent() {}
-    topAlignContent() {}
-    layoutVertically() {}
-    setPadding() {}
+    addSpacer(length) { this.children.push({ spacer: true, length }); }
+    centerAlignContent() { this.alignment = "center"; }
+    topAlignContent() { this.alignment = "start"; }
+    bottomAlignContent() { this.alignment = "end"; }
+    layoutVertically() { this.vertical = true; }
+    setPadding(...padding) { this.padding = padding; }
   }
   if (actionSupport) Stack.prototype.setAction = function (title, options) { this.control = { title, ...options }; };
   if (buttonSupport) Stack.prototype.addButton = Stack.prototype.setAction || function (title, options) { this.control = { title, ...options }; };
@@ -136,8 +137,12 @@ function host({ configured = true, actionSupport = true, buttonSupport = true } 
     Script: { setWidget: (w) => { displayed = w; }, complete: () => { completed++; } },
     URLScheme: { forRunningScript: () => "scriptable:///run/AI-Quota" },
     Size: class { constructor(width, height) { Object.assign(this, { width, height }); } },
-    Color: class { static dynamic(light, dark) { return { light, dark }; } },
-    Font: { systemFont: (size) => size, boldSystemFont: (size) => size },
+    Color: class {
+      constructor(hex) { this.hex = hex; }
+      static dynamic(light, dark) { return { light, dark }; }
+    },
+    Font: { systemFont: (size) => ({ size, weight: 400 }), boldSystemFont: (size) => ({ size, weight: 700 }),
+      semiboldMonospacedSystemFont: (size) => ({ size, weight: 600, monospaced: true }) },
   };
   return { credentials, files, requests, dialogs, queue, samples,
     mode: (mode) => { networkMode = mode; },
@@ -258,35 +263,51 @@ test("large families render account names", async () => {
   }
 });
 
-test("small layout prioritizes the two quota rows, keeps both reset windows, and refreshes in place", async () => {
+test("small layout emphasizes two quota cards, localizes status, and refreshes in place", async () => {
   const h = host();
   const options = { family: "small" };
   const widget = await h.run(options);
   const [panel] = widget.children;
-  const [header, gpt, gemini, footer] = panel.children;
-  assert.match(labels(header), /AI Quota.*↻/);
+  const [header, rows, footer] = panel.children.filter((node) => !node.spacer);
+  const [gpt, gemini] = rows.children;
+  assert.match(labels(header), /AI 余量.*↻/);
   assert.equal(panel.control.id, REFRESH);
-  assert.match(labels(gpt), /ChatGPT.*5h 80%.*主额度重置.*60%/);
-  assert.match(labels(gemini), /Gemini.*5h 80%.*92%/);
-  assert.doesNotMatch(labels(gemini), /满/);
-  assert.ok(walk(gpt).some((node) => node.style === "relative"));
-  assert.ok(walk(gpt).some((node) => node.progress?.value === 60));
+  assert.equal(gpt.cornerRadius, gemini.cornerRadius);
+  assert.notDeepEqual(gpt.backgroundColor, gemini.backgroundColor);
+  assert.match(labels(gpt), /ChatGPT \| 5h 80% \| 60 \| %/);
+  assert.match(labels(gemini), /Gemini \| 5h 80% \| 92 \| %/);
+  assert.ok(walk(gpt).some((node) => node.value === "60" && node.font.monospaced && node.font.size > 12));
+  assert.ok(walk(gpt).some((node) => node.progress?.value === 60 && node.progress.thickness === 3));
   assert.match(labels(footer), /已更新/);
   assert.ok(walk(footer).some((node) => node.style === "clock"));
-  assert.doesNotMatch(labels(widget), /账号明细|gpt-1/);
+  assert.doesNotMatch(labels(widget), /账号明细|gpt-1|主额度重置/);
   assert.equal(labels(await h.run({ family: null })), labels(widget));
 
   await h.run({ ...options, widgetAction: { id: REFRESH } });
   assert.equal(h.requests.length, 8);
   h.mode("offline");
   await h.run({ ...options, widgetAction: { id: REFRESH } });
-  assert.match(labels(await h.run(options)), /ChatGPT · 缓存.*Gemini · 缓存.*连接失败或超时/);
+  assert.match(labels(await h.run(options)), /ChatGPT \| 缓存 · 5h 80%.*Gemini \| 缓存 · 5h 80%.*连接失败或超时/);
+});
+
+test("small layout distinguishes zero from unavailable and keeps the reset hint when there is no short window", async () => {
+  const h = host();
+  for (const id of ["2", "3"]) {
+    h.samples.quota[id].rate_limit = { primary_window: {
+      used_percent: 100, limit_window_seconds: 604800, reset_at: expires,
+    } };
+  }
+  h.samples.quota[4] = { groups: [] };
+  const widget = await h.run({ family: "small" });
+  assert.match(labels(widget), /ChatGPT \| 重置 \| 0 \| %.*Gemini \| 无数据 \| —/);
+  assert.ok(walk(widget).some((node) => node.style === "relative"));
+  assert.deepEqual(walk(widget).filter((node) => node.progress).map((node) => node.progress.value), [0]);
 });
 
 test("older hosts fall back to a button, then the app link", async () => {
-  const button = await host({ actionSupport: false }).run();
+  const button = await host({ actionSupport: false }).run({ family: "small" });
   assert.ok(walk(button).some((node) => node.control?.id === REFRESH));
-  const link = await host({ actionSupport: false, buttonSupport: false }).run();
+  const link = await host({ actionSupport: false, buttonSupport: false }).run({ family: "small" });
   assert.equal(link.url, "scriptable:///run/AI-Quota");
 });
 
