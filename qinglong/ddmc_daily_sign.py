@@ -74,10 +74,9 @@ BROWSE_RULES: dict[str, tuple[str, str]] = {
     "AIdiet_chat": ("AIchat_Page", "scan"),
 }
 
-# 需要下单/系统权限/填资料的任务，无法纯接口完成，仅记录不尝试
-UNSUPPORTED_MISSION_TYPES = {
+# 需要下单/系统权限/填资料的任务，无法纯接口完成；只做「领取」，不尝试上报
+CLAIM_ONLY_MISSION_TYPES = {
     "order_complete_cumulative",
-    "lottery_win_point",
     "open_remind_notify",
     "complete_person_info",
 }
@@ -493,6 +492,7 @@ class Script:
             return False
 
         pending: list[tuple[int, str, str, str]] = []
+        claim_only: list[tuple[int, str]] = []
         skipped: list[str] = []
         for mission in missions:
             status = mission.get("status")
@@ -500,20 +500,30 @@ class Script:
                 continue
             mission_id = mission.get("missionId")
             title = str(mission.get("missionTitle") or "")
+            mission_type = str(mission.get("missionType") or "")
             if not isinstance(mission_id, int) or mission_id <= 0:
-                continue
-            if str(mission.get("missionType") or "") in UNSUPPORTED_MISSION_TYPES:
-                skipped.append(title)
+                skipped.append(title or mission_type or "未知任务")
                 continue
             resolved = mission_page_id(mission)
-            if resolved is None:
-                skipped.append(title or str(mission.get("missionType") or "未知任务"))
-                continue
-            page_id, notice_type = resolved
-            pending.append((mission_id, title, page_id, notice_type))
+            if resolved is not None:
+                page_id, notice_type = resolved
+                pending.append((mission_id, title, page_id, notice_type))
+            else:
+                # 下单/提醒/资料类任务只能领取任务实例，等待 App 内后续动作
+                claim_only.append((mission_id, title or mission_type))
+
+        for mission_id, title in claim_only:
+            claimed, claim_msg = self.client.claim_mission(mission_id)
+            if claimed:
+                message = f"{title} 已领取（需在 App 内完成）"
+                print(message)
+                self._done.append(message)
+            else:
+                print(f"{title} 领取未成功: {claim_msg}")
+            time.sleep(TASK_INTERVAL_SECONDS)
 
         if skipped:
-            print("跳过无法通过接口完成的任务: " + "、".join(skipped))
+            print("跳过无任务实例的任务: " + "、".join(skipped))
         if not pending:
             print("没有待完成的浏览任务")
             return True

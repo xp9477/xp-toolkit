@@ -167,6 +167,44 @@ class DdmcScriptFlowTests(unittest.TestCase):
 
     @patch.object(dd, "safe_notify")
     @patch.object(dd.time, "sleep")
+    def test_claim_only_mission_is_claimed_without_report(self, _sleep, _notify):
+        script = build_script()
+        before = [
+            mission(999, "order_complete_cumulative", "每买1件最高得300积分"),
+        ]
+        client = self._client(script, points=[100, 100, 100], missions=[before, []])
+        script.client.claim_mission.return_value = (True, "已领取")
+
+        self.assertTrue(script.run())
+        client.claim_mission.assert_called_once_with(999)
+        client.report_mission.assert_not_called()
+        self.assertTrue(any("已领取" in item for item in script._done))
+
+    @patch.object(dd, "safe_notify")
+    @patch.object(dd.time, "sleep")
+    def test_claim_only_mission_without_instance_is_skipped(self, _sleep, _notify):
+        script = build_script()
+        before = [
+            mission(-123, "open_remind_notify", "开启签到提醒"),
+            mission(0, "complete_person_info", "完善个人信息"),
+        ]
+        client = self._client(script, points=[100, 100, 100], missions=[before, []])
+
+        self.assertTrue(script.run())
+        client.claim_mission.assert_not_called()
+
+    @patch.object(dd, "safe_notify")
+    @patch.object(dd.time, "sleep")
+    def test_claim_only_failure_does_not_fail_run(self, _sleep, _notify):
+        script = build_script()
+        before = [mission(999, "order_complete_cumulative", "下单任务")]
+        self._client(script, points=[100, 100, 100], missions=[before, []])
+        script.client.claim_mission.return_value = (False, "没有找到要执行的任务实例")
+
+        self.assertTrue(script.run())
+
+    @patch.object(dd, "safe_notify")
+    @patch.object(dd.time, "sleep")
     def test_no_pending_tasks_succeeds(self, _sleep, _notify):
         script = build_script()
         self._client(script, points=[100, 100, 100], missions=[[], []])
