@@ -273,15 +273,15 @@ test("small layout emphasizes two circular gauges, localizes status, and refresh
   const options = { family: "small" };
   const widget = await h.run(options);
   const [panel] = widget.children;
-  const [header, row, footer] = panel.children.filter((node) => !node.spacer);
+  const [row, footer] = panel.children.filter((node) => !node.spacer);
   const [gpt, gemini] = row.children.filter((node) => !node.spacer);
-  assert.match(labels(header), /AI 余量.*↻/);
   assert.equal(panel.control.id, REFRESH);
-  assert.match(labels(gpt), /60% \| ChatGPT \| 5h 80% \| 重置/);
-  assert.match(labels(gemini), /92% \| Gemini \| 5h 80%/);
-  assert.ok(walk(gpt).some((node) => node.value === "60%" && node.font.monospaced && node.font.size >= 12));
+  assert.match(labels(gpt), /60% \| ChatGPT/);
+  assert.match(labels(gemini), /92% \| Gemini/);
+  assert.ok(walk(gpt).some((node) => node.value === "60%" && node.font.monospaced && node.font.size >= 14));
   assert.ok(walk(gpt).some((node) => node.progress?.value === 60 && node.progress.style === "circular"));
-  assert.match(labels(footer), /已更新/);
+  assert.ok(walk(gpt).some((node) => node.style === "relative"));
+  assert.match(labels(footer), /5h 80% · 80%.*↻/);
   assert.ok(walk(footer).some((node) => node.style === "clock"));
   assert.doesNotMatch(labels(widget), /账号明细|gpt-1|主额度重置/);
   assert.equal(labels(await h.run({ family: null })), labels(widget));
@@ -290,7 +290,7 @@ test("small layout emphasizes two circular gauges, localizes status, and refresh
   assert.equal(h.requests.length, 8);
   h.mode("offline");
   await h.run({ ...options, widgetAction: { id: REFRESH } });
-  assert.match(labels(await h.run(options)), /60% \| ChatGPT \| 缓存·5h 80% \| 重置.*92% \| Gemini \| 缓存·5h 80%.*连接失败或超时/);
+  assert.match(labels(await h.run(options)), /60% \| ChatGPT\*.*92% \| Gemini\*.*连接失败或超时/);
 });
 
 test("small layout distinguishes zero from unavailable and keeps the reset hint when there is no short window", async () => {
@@ -302,7 +302,7 @@ test("small layout distinguishes zero from unavailable and keeps the reset hint 
   }
   h.samples.quota[4] = { groups: [] };
   const widget = await h.run({ family: "small" });
-  assert.match(labels(widget), /0% \| ChatGPT \| 重置.*— \| Gemini \| 无数据/);
+  assert.match(labels(widget), /0% \| ChatGPT.*— \| Gemini \| 无数据/);
   assert.ok(walk(widget).some((node) => node.style === "relative"));
   assert.deepEqual(walk(widget).filter((node) => node.progress).map((node) => node.progress.value), [0]);
 });

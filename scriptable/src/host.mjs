@@ -289,31 +289,46 @@ function addMediumService(parent, id, name, quota) {
   return box;
 }
 
+function centered(parent, build) {
+  const row = parent.addStack();
+  row.centerAlignContent();
+  row.addSpacer();
+  const child = build(row);
+  row.addSpacer();
+  return child;
+}
+
 function addSmallRingColumn(parent, id, name, quota) {
   const col = parent.addStack();
   col.layoutVertically();
-  col.centerAlignContent();
+  col.size = new Size(68, 0);
   const known = Number.isFinite(quota?.remainingPct);
   const pct = quota?.remainingPct;
 
-  addGauge(col, id, pct, 50, 5, 12.5);
-  col.addSpacer(5);
-  text(col, name, 11.5, ink(), "semibold");
+  centered(col, (row) => addGauge(row, id, pct, 60, 6.5, 15));
+  col.addSpacer(6);
+  centered(col, (row) => text(row, name + (quota?.stale ? "*" : ""), 12, ink(), "semibold"));
   col.addSpacer(2);
 
-  const short = Number.isFinite(quota?.remaining5hPct) ? `5h ${pctLabel(quota.remaining5hPct)}%` : "";
-  const qualifier = quota?.stale ? "缓存" : quota?.partial ? "部分" : "";
-  const detail = [qualifier, short].filter(Boolean).join("·");
-  if (detail) {
-    const sub = text(col, detail, 8.5, muted(), "medium");
-    sub.minimumScaleFactor = 0.65;
-  }
-  if (known && (Number.isFinite(quota.resetAt) || quota.resetHint)) {
-    resetLine(col, "重置", quota.resetAt, quota.resetHint, 8);
-  } else if (!detail) {
-    text(col, known ? "主额度" : "无数据", 8.5, muted(), "medium");
+  if (known && quota.resetAt > Date.now()) {
+    centered(col, (row) => dateLabel(row, quota.resetAt, false, 9));
+  } else if (known && quota.resetHint) {
+    centered(col, (row) => text(row, quota.resetHint, 9, muted(), "medium"));
+  } else if (Number.isFinite(quota?.remaining5hPct)) {
+    centered(col, (row) => text(row, `5h ${pctLabel(quota.remaining5hPct)}%`, 9, muted(), "medium"));
+  } else {
+    centered(col, (row) => text(row, known ? "主额度" : "无数据", 9, muted(), "medium"));
   }
   return col;
+}
+
+function smallFooterSummary(snapshot) {
+  if (snapshot.note) return snapshot.note;
+  const parts = SERVICES.map(([id]) => snapshot.services[id]?.remaining5hPct)
+    .filter((v) => Number.isFinite(v))
+    .map((v) => `${pctLabel(v)}%`);
+  if (parts.length) return `5h ${parts.join(" · ")}`;
+  return snapshot.state;
 }
 
 function setRefreshAction(widget, panel, header) {
@@ -332,15 +347,9 @@ function latestUpdatedAt(services) {
 
 function renderSmall(widget, snapshot, configured) {
   widget.backgroundColor = surfaceBg();
-  widget.setPadding(12, 12, 11, 12);
+  widget.setPadding(14, 8, 11, 8);
   const panel = widget.addStack();
   panel.layoutVertically();
-
-  const header = panel.addStack();
-  header.centerAlignContent();
-  text(header, "AI 余量", 11, muted(), "semibold");
-  header.addSpacer();
-  if (configured && setRefreshAction(widget, panel, header)) addRefreshIcon(header);
 
   panel.addSpacer();
   if (configured) {
@@ -353,21 +362,22 @@ function renderSmall(widget, snapshot, configured) {
     });
     row.addSpacer();
   } else {
-    text(panel, "尚未配置 CPA", 12, ink(), "semibold");
-    panel.addSpacer(3);
-    text(panel, "点此打开脚本设置", 9.5, muted());
+    centered(panel, (row) => text(row, "尚未配置 CPA", 12, ink(), "semibold"));
+    panel.addSpacer(4);
+    centered(panel, (row) => text(row, "点此打开脚本设置", 9.5, muted()));
     widget.url = URLScheme.forRunningScript();
   }
 
   panel.addSpacer();
   const footer = panel.addStack();
   footer.centerAlignContent();
-  text(footer, snapshot.note || snapshot.state, 9, muted(), "medium");
+  footer.spacing = 4;
+  footer.setPadding(0, 4, 0, 4);
+  text(footer, smallFooterSummary(snapshot), 8.5, muted(), "medium");
+  footer.addSpacer();
   const at = latestUpdatedAt(snapshot.services);
-  if (at) {
-    footer.addSpacer();
-    dateLabel(footer, at, true, 9);
-  }
+  if (at) dateLabel(footer, at, true, 8.5);
+  if (configured && setRefreshAction(widget, panel, footer)) addRefreshIcon(footer);
   return widget;
 }
 
