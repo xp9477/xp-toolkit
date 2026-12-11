@@ -138,11 +138,16 @@ function host({ configured = true, actionSupport = true, buttonSupport = true } 
     URLScheme: { forRunningScript: () => "scriptable:///run/AI-Quota" },
     Size: class { constructor(width, height) { Object.assign(this, { width, height }); } },
     Color: class {
-      constructor(hex) { this.hex = hex; }
+      constructor(hex, alpha = 1) { this.hex = hex; this.alpha = alpha; }
       static dynamic(light, dark) { return { light, dark }; }
     },
-    Font: { systemFont: (size) => ({ size, weight: 400 }), boldSystemFont: (size) => ({ size, weight: 700 }),
-      semiboldMonospacedSystemFont: (size) => ({ size, weight: 600, monospaced: true }) },
+    Font: {
+      systemFont: (size) => ({ size, weight: 400 }),
+      mediumSystemFont: (size) => ({ size, weight: 500 }),
+      semiboldSystemFont: (size) => ({ size, weight: 600 }),
+      boldSystemFont: (size) => ({ size, weight: 700 }),
+      semiboldMonospacedSystemFont: (size) => ({ size, weight: 600, monospaced: true }),
+    },
   };
   return { credentials, files, requests, dialogs, queue, samples,
     mode: (mode) => { networkMode = mode; },
@@ -274,10 +279,10 @@ test("small layout emphasizes two quota cards, localizes status, and refreshes i
   assert.equal(panel.control.id, REFRESH);
   assert.equal(gpt.cornerRadius, gemini.cornerRadius);
   assert.notDeepEqual(gpt.backgroundColor, gemini.backgroundColor);
-  assert.match(labels(gpt), /ChatGPT \| 5h 80% \| 60 \| %/);
-  assert.match(labels(gemini), /Gemini \| 5h 80% \| 92 \| %/);
+  assert.match(labels(gpt), /ChatGPT \| 60 \| % \| 5h 80%/);
+  assert.match(labels(gemini), /Gemini \| 92 \| % \| 5h 80%/);
   assert.ok(walk(gpt).some((node) => node.value === "60" && node.font.monospaced && node.font.size > 12));
-  assert.ok(walk(gpt).some((node) => node.progress?.value === 60 && node.progress.thickness === 3));
+  assert.ok(walk(gpt).some((node) => node.progress?.value === 60 && node.progress.thickness === 3.5));
   assert.match(labels(footer), /已更新/);
   assert.ok(walk(footer).some((node) => node.style === "clock"));
   assert.doesNotMatch(labels(widget), /账号明细|gpt-1|主额度重置/);
@@ -287,7 +292,7 @@ test("small layout emphasizes two quota cards, localizes status, and refreshes i
   assert.equal(h.requests.length, 8);
   h.mode("offline");
   await h.run({ ...options, widgetAction: { id: REFRESH } });
-  assert.match(labels(await h.run(options)), /ChatGPT \| 缓存 · 5h 80%.*Gemini \| 缓存 · 5h 80%.*连接失败或超时/);
+  assert.match(labels(await h.run(options)), /ChatGPT \| 60 \| % \| 缓存 · 5h 80%.*Gemini \| 92 \| % \| 缓存 · 5h 80%.*连接失败或超时/);
 });
 
 test("small layout distinguishes zero from unavailable and keeps the reset hint when there is no short window", async () => {
@@ -299,9 +304,39 @@ test("small layout distinguishes zero from unavailable and keeps the reset hint 
   }
   h.samples.quota[4] = { groups: [] };
   const widget = await h.run({ family: "small" });
-  assert.match(labels(widget), /ChatGPT \| 重置 \| 0 \| %.*Gemini \| 无数据 \| —/);
+  assert.match(labels(widget), /ChatGPT \| 0 \| % \| 重置.*Gemini \| — \| 无数据/);
   assert.ok(walk(widget).some((node) => node.style === "relative"));
   assert.deepEqual(walk(widget).filter((node) => node.progress).map((node) => node.progress.value), [0]);
+});
+
+test("inner surfaces and progress tracks stay translucent so text remains visible in macOS glass/monochrome mode", async () => {
+  const h = host();
+  for (const family of ["small", "medium", "large"]) {
+    const widget = await h.run({ family });
+    const nodes = walk(widget).slice(1);
+    const surfaces = nodes.filter((n) => n.backgroundColor && n.cornerRadius >= 10);
+    assert.ok(surfaces.length >= 2, `${family} should render glass cards`);
+    for (const surface of surfaces) {
+      assert.ok(surface.backgroundColor.light.alpha < 0.25 && surface.backgroundColor.dark.alpha < 0.25,
+        `${family} inner card must use low alpha to avoid opaque white washout in glass mode`);
+      if (surface.borderColor) {
+        assert.ok(surface.borderColor.light.alpha < 0.3 && surface.borderColor.dark.alpha < 0.3);
+      }
+    }
+    const bars = nodes.filter((n) => n.progress);
+    assert.ok(bars.length >= 2);
+    for (const b of bars) {
+      assert.ok(b.progress.trackColor.light.alpha < 0.3 && b.progress.trackColor.dark.alpha < 0.3);
+      assert.equal(b.progress.progressColor.light.alpha, 1);
+      assert.equal(b.progress.progressColor.dark.alpha, 1);
+    }
+    const texts = nodes.filter((n) => typeof n.value === "string");
+    assert.ok(texts.length > 0);
+    for (const t of texts) {
+      assert.ok(t.textColor?.light?.alpha >= 0.55 && t.textColor?.dark?.alpha >= 0.55,
+        `${family} text "${t.value}" must keep readable alpha`);
+    }
+  }
 });
 
 test("older hosts fall back to a button, then the app link", async () => {

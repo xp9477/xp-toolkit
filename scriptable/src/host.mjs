@@ -120,40 +120,108 @@ async function loadQuota(cfg, force = false) {
   return snapshot;
 }
 
-function ink() { return Color.dynamic(new Color("172034"), new Color("eef2ff")); }
-function muted() { return Color.dynamic(new Color("556077"), new Color("a9b6cb")); }
+// Glass-safe palette: macOS desktop / iOS Liquid Glass & Monochrome modes strip
+// root widget.backgroundColor and replace inner view RGB with foreground tint
+// while preserving alpha. Keeping inner surfaces & tracks low-alpha (< 0.2) and
+// primary text opaque (alpha = 1) guarantees crisp contrast in both Full-Color
+// and transparent glass modes.
+function surfaceBg() { return Color.dynamic(new Color("f4f6fa"), new Color("0f141d")); }
+function ink() { return Color.dynamic(new Color("0f172a", 1), new Color("f8fafc", 1)); }
+function muted() { return Color.dynamic(new Color("0f172a", 0.62), new Color("f8fafc", 0.68)); }
+function trackColor() { return Color.dynamic(new Color("0f172a", 0.11), new Color("f8fafc", 0.16)); }
+function cardFill(id) {
+  if (id === "chatgpt") return Color.dynamic(new Color("10b981", 0.08), new Color("34d399", 0.1));
+  if (id === "gemini") return Color.dynamic(new Color("3b82f6", 0.08), new Color("60a5fa", 0.1));
+  return Color.dynamic(new Color("0f172a", 0.04), new Color("f8fafc", 0.06));
+}
+function cardBorder(id) {
+  if (id === "chatgpt") return Color.dynamic(new Color("059669", 0.16), new Color("34d399", 0.18));
+  if (id === "gemini") return Color.dynamic(new Color("2563eb", 0.16), new Color("60a5fa", 0.18));
+  return Color.dynamic(new Color("0f172a", 0.08), new Color("f8fafc", 0.12));
+}
 function accent(id, pct) {
-  if (pct <= 15) return Color.dynamic(new Color("b91c1c"), new Color("fda4af"));
-  if (pct <= 35) return Color.dynamic(new Color("a04d04"), new Color("fcd34d"));
-  const pairs = { chatgpt: ["047857", "6ee7b7"], gemini: ["254bc7", "93c5fd"] };
+  if (pct <= 15) return Color.dynamic(new Color("dc2626", 1), new Color("fb7185", 1));
+  if (pct <= 35) return Color.dynamic(new Color("d97706", 1), new Color("fbbf24", 1));
+  const pairs = { chatgpt: ["059669", "34d399"], gemini: ["2563eb", "60a5fa"] };
   const [light, dark] = pairs[id];
-  return Color.dynamic(new Color(light), new Color(dark));
+  return Color.dynamic(new Color(light, 1), new Color(dark, 1));
 }
 
-function text(parent, value, size, color = ink(), bold = false) {
+function makeFont(size, weight = "regular") {
+  if (weight === "mono") return Font.semiboldMonospacedSystemFont(size);
+  if (weight === "bold") return Font.boldSystemFont(size);
+  if (weight === "semibold" && typeof Font.semiboldSystemFont === "function") return Font.semiboldSystemFont(size);
+  if (weight === "medium" && typeof Font.mediumSystemFont === "function") return Font.mediumSystemFont(size);
+  return weight === "semibold" ? Font.boldSystemFont(size) : Font.systemFont(size);
+}
+
+function text(parent, value, size, color = ink(), weight = "regular") {
   const node = parent.addText(value);
-  node.font = bold ? Font.boldSystemFont(size) : Font.systemFont(size);
+  const resolved = weight === true ? "bold" : weight === false ? "regular" : weight;
+  node.font = makeFont(size, resolved);
   node.textColor = color;
   node.lineLimit = 1;
   node.minimumScaleFactor = 0.75;
   return node;
 }
 
-function dateLabel(parent, ms, clock = false) {
+function dateLabel(parent, ms, clock = false, size = 9) {
   const node = parent.addDate(new Date(ms));
   if (clock) node.applyTimeStyle();
   else node.applyRelativeStyle();
-  node.font = Font.systemFont(9);
+  node.font = makeFont(size, "medium");
   node.textColor = muted();
   node.lineLimit = 1;
   node.minimumScaleFactor = 0.75;
+  return node;
+}
+
+function dot(parent, color, size = 6) {
+  const node = parent.addStack();
+  node.size = new Size(size, size);
+  node.cornerRadius = size / 2;
+  node.backgroundColor = color;
+  return node;
+}
+
+function glassCard(parent, id, radius = 12, padding = [8, 10, 8, 10]) {
+  const card = parent.addStack();
+  card.layoutVertically();
+  card.cornerRadius = radius;
+  card.setPadding(...padding);
+  card.backgroundColor = cardFill(id);
+  card.borderWidth = 1;
+  card.borderColor = cardBorder(id);
+  return card;
+}
+
+function addRefreshBadge(parent) {
+  const badge = parent.addStack();
+  badge.centerAlignContent();
+  badge.size = new Size(20, 20);
+  badge.cornerRadius = 10;
+  badge.backgroundColor = Color.dynamic(new Color("0f172a", 0.07), new Color("f8fafc", 0.11));
+  badge.borderWidth = 1;
+  badge.borderColor = Color.dynamic(new Color("0f172a", 0.11), new Color("f8fafc", 0.15));
+  badge.addSpacer();
+  if (typeof SFSymbol !== "undefined" && typeof badge.addImage === "function") {
+    const sym = SFSymbol.named("arrow.clockwise");
+    if (typeof sym.applySemiboldWeight === "function") sym.applySemiboldWeight();
+    const img = badge.addImage(sym.image);
+    img.imageSize = new Size(10, 10);
+    img.tintColor = ink();
+  } else {
+    text(badge, "↻", 11, ink(), "semibold");
+  }
+  badge.addSpacer();
+  return badge;
 }
 
 function bar(parent, id, pct, width, style = "linear", thickness = 4) {
   const known = Number.isFinite(pct);
   if (!known && style !== "linear") return null;
-  const color = accent(id, pct);
-  const track = Color.dynamic(new Color("e1e8f2"), new Color("354157"));
+  const color = known ? accent(id, pct) : muted();
+  const track = trackColor();
   if (known && typeof parent.addProgress === "function") {
     const progress = parent.addProgress(pct, { style, progressColor: color, trackColor: track, thickness });
     progress.size = new Size(width, style === "linear" ? thickness : width);
@@ -174,80 +242,103 @@ function bar(parent, id, pct, width, style = "linear", thickness = 4) {
   line.addSpacer();
 }
 
-function resetLine(parent, caption, at, hint) {
+function resetLine(parent, caption, at, hint, size = 9) {
   const fallback = Number.isFinite(at) ? "待确认" : hint;
   const row = parent.addStack();
   row.centerAlignContent();
   row.spacing = 3;
-  text(row, caption, 9, muted());
-  if (at > Date.now()) dateLabel(row, at);
-  else if (fallback) text(row, fallback, 9, muted());
+  text(row, caption, size, muted(), "medium");
+  if (at > Date.now()) dateLabel(row, at, false, size);
+  else if (fallback) text(row, fallback, size, muted(), "medium");
 }
 
 function serviceLabel(name, quota) {
   return name + (quota?.stale ? " · 缓存" : quota?.partial ? " · 部分" : "");
 }
 
-function addColumn(parent, id, name, quota, accessory = false) {
+function addMetricValue(parent, id, pct, numSize, unitSize) {
+  const known = Number.isFinite(pct);
+  const num = parent.addStack();
+  num.bottomAlignContent();
+  num.spacing = 1;
+  text(num, known ? pctLabel(pct) : "—", numSize, known ? accent(id, pct) : muted(), "mono");
+  if (known) {
+    const unit = num.addStack();
+    unit.setPadding(0, 0, Math.max(2, Math.round(numSize * 0.14)), 0);
+    text(unit, "%", unitSize, muted(), "semibold");
+  }
+  return num;
+}
+
+function addAccessoryColumn(parent, id, quota) {
   const col = parent.addStack();
   col.layoutVertically();
-  col.spacing = accessory ? 1 : 4;
-  text(col, accessory ? (SHORT_NAME[id] + (quota?.stale ? "*" : ""))
-    : serviceLabel(name, quota), accessory ? 10 : 12, muted(), true);
+  col.spacing = 1;
+  text(col, SHORT_NAME[id] + (quota?.stale ? "*" : ""), 10, muted(), "semibold");
   const pct = quota?.remainingPct;
-  text(col, Number.isFinite(pct) ? `${pctLabel(pct)}%` : "—", accessory ? 15 : 25,
-    Number.isFinite(pct) ? accent(id, pct) : muted(), true);
-  if (Number.isFinite(pct)) bar(col, id, pct, accessory ? 52 : 92);
-  if (!accessory) {
-    if (!quota) text(col, "暂无数据", 9, muted());
-    else resetLine(col, "重置", quota.resetAt, quota.resetHint);
-    if (Number.isFinite(quota?.remaining5hPct)) {
-      resetLine(col, `5h ${pctLabel(quota.remaining5hPct)}%`, quota.reset5hAt, quota.reset5hHint);
-    }
-  }
+  text(col, Number.isFinite(pct) ? `${pctLabel(pct)}%` : "—", 15,
+    Number.isFinite(pct) ? accent(id, pct) : muted(), "mono");
+  if (Number.isFinite(pct)) bar(col, id, pct, 52, "linear", 3);
   return col;
 }
 
-function addSmallRow(parent, id, name, quota) {
-  const row = parent.addStack();
-  row.centerAlignContent();
-  row.cornerRadius = 10;
-  row.setPadding(4, 8, 4, 8);
-  row.backgroundColor = id === "chatgpt"
-    ? Color.dynamic(new Color("e8f3ed"), new Color("1b2c26"))
-    : Color.dynamic(new Color("ebeffa"), new Color("242a41"));
-
-  const left = row.addStack();
-  left.layoutVertically();
-  left.spacing = 2;
-  text(left, name, 12, ink(), true);
+function addMediumCard(parent, id, name, quota) {
+  const card = glassCard(parent, id, 14, [9, 11, 9, 11]);
+  card.spacing = 5;
   const known = Number.isFinite(quota?.remainingPct);
+  const pct = quota?.remainingPct;
+
+  const top = card.addStack();
+  top.centerAlignContent();
+  top.spacing = 5;
+  dot(top, known ? accent(id, pct) : muted(), 6);
+  text(top, serviceLabel(name, quota), 11, ink(), "semibold");
+  top.addSpacer();
+  if (quota?.accountCount > 1) {
+    text(top, `${quota.accountCount}账号`, 8.5, muted(), "medium");
+  }
+
+  addMetricValue(card, id, pct, 25, 11);
+  bar(card, id, pct, 118, "linear", 4);
+
+  const meta = card.addStack();
+  meta.layoutVertically();
+  meta.spacing = 2;
+  if (!quota || !known) {
+    text(meta, "暂无数据", 9, muted(), "medium");
+  } else {
+    resetLine(meta, "重置", quota.resetAt, quota.resetHint, 9);
+    if (Number.isFinite(quota.remaining5hPct)) {
+      resetLine(meta, `5h ${pctLabel(quota.remaining5hPct)}%`, quota.reset5hAt, quota.reset5hHint, 9);
+    }
+  }
+  return card;
+}
+
+function addSmallCard(parent, id, name, quota) {
+  const card = glassCard(parent, id, 12, [6, 9, 6, 9]);
+  card.spacing = 3;
+  const known = Number.isFinite(quota?.remainingPct);
+  const pct = quota?.remainingPct;
+
+  const top = card.addStack();
+  top.centerAlignContent();
+  top.spacing = 5;
+  dot(top, known ? accent(id, pct) : muted(), 5);
+  text(top, name, 11.5, ink(), "semibold");
+  top.addSpacer(4);
+  top.addSpacer();
+  addMetricValue(top, id, pct, 17, 9);
+
+  bar(card, id, pct, 104, "linear", 3.5);
+
   const short = Number.isFinite(quota?.remaining5hPct) ? `5h ${pctLabel(quota.remaining5hPct)}%` : "";
   const qualifier = quota?.stale ? "缓存" : quota?.partial ? "部分" : "";
   const detail = [qualifier, short].filter(Boolean).join(" · ");
-  if (detail) text(left, detail, 9, muted());
-  else if (known && Number.isFinite(quota.resetAt)) resetLine(left, "重置", quota.resetAt, quota.resetHint);
-  else text(left, known ? quota.resetHint || "主额度" : "无数据", 9, muted());
-
-  row.addSpacer(4);
-  row.addSpacer();
-  const metric = row.addStack();
-  metric.layoutVertically();
-  metric.spacing = 1;
-  const number = metric.addStack();
-  number.bottomAlignContent();
-  number.size = new Size(46, 0);
-  number.addSpacer();
-  const value = text(number, known ? pctLabel(quota.remainingPct) : "—", 20,
-    known ? accent(id, quota.remainingPct) : muted());
-  value.font = Font.semiboldMonospacedSystemFont(20);
-  if (known) {
-    number.addSpacer(1);
-    const unit = number.addStack();
-    unit.setPadding(0, 0, 3, 0);
-    text(unit, "%", 9, muted(), true);
-  }
-  bar(metric, id, quota?.remainingPct, 46, "linear", 3);
+  if (detail) text(card, detail, 8.5, muted(), "medium");
+  else if (known && Number.isFinite(quota.resetAt)) resetLine(card, "重置", quota.resetAt, quota.resetHint, 8.5);
+  else text(card, known ? quota.resetHint || "主额度" : "无数据", 8.5, muted(), "medium");
+  return card;
 }
 
 function setRefreshAction(widget, panel, header) {
@@ -260,37 +351,35 @@ function setRefreshAction(widget, panel, header) {
   return false;
 }
 
+function statusDotColor(snapshot, configured) {
+  if (snapshot.state === "已更新") return Color.dynamic(new Color("059669", 1), new Color("34d399", 1));
+  if (configured) return Color.dynamic(new Color("d97706", 1), new Color("fbbf24", 1));
+  return muted();
+}
+
 function renderSmall(widget, snapshot, configured) {
-  widget.backgroundColor = Color.dynamic(new Color("f9faf7"), new Color("141a20"));
-  widget.setPadding(9, 10, 9, 10);
+  widget.backgroundColor = surfaceBg();
+  widget.setPadding(10, 10, 9, 10);
   const panel = widget.addStack();
   panel.layoutVertically();
+
   const header = panel.addStack();
   header.centerAlignContent();
-  text(header, "AI 余量", 13, ink(), true);
+  text(header, "AI 余量", 12.5, ink(), "bold");
   header.addSpacer();
-  if (configured && setRefreshAction(widget, panel, header)) {
-    const badge = header.addStack();
-    badge.centerAlignContent();
-    badge.size = new Size(19, 19);
-    badge.cornerRadius = 10;
-    badge.backgroundColor = Color.dynamic(new Color("e8ece8"), new Color("283238"));
-    badge.addSpacer();
-    text(badge, "↻", 12, ink(), true);
-    badge.addSpacer();
-  }
-  panel.addSpacer(4);
-  panel.addSpacer();
+  if (configured && setRefreshAction(widget, panel, header)) addRefreshBadge(header);
+  panel.addSpacer(6);
 
   if (configured) {
     const rows = panel.addStack();
     rows.layoutVertically();
-    rows.spacing = 5;
-    for (const [id, name] of SERVICES) addSmallRow(rows, id, name, snapshot.services[id]);
+    rows.spacing = 6;
+    for (const [id, name] of SERVICES) addSmallCard(rows, id, name, snapshot.services[id]);
   } else {
-    text(panel, "尚未配置 CPA", 12, ink(), true);
-    panel.addSpacer(3);
-    text(panel, "点此打开脚本设置", 10, muted());
+    const empty = glassCard(panel, null, 12, [10, 10, 10, 10]);
+    empty.spacing = 3;
+    text(empty, "尚未配置 CPA", 12, ink(), "semibold");
+    text(empty, "点此打开脚本设置", 9.5, muted());
     widget.url = URLScheme.forRunningScript();
   }
 
@@ -298,18 +387,12 @@ function renderSmall(widget, snapshot, configured) {
   const footer = panel.addStack();
   footer.centerAlignContent();
   footer.spacing = 4;
-  const fresh = snapshot.state === "已更新";
-  const statusColor = fresh ? Color.dynamic(new Color("197551"), new Color("8adbb2"))
-    : configured ? Color.dynamic(new Color("946000"), new Color("f6c26c")) : muted();
-  const dot = footer.addStack();
-  dot.size = new Size(5, 5);
-  dot.cornerRadius = 3;
-  dot.backgroundColor = statusColor;
-  text(footer, snapshot.note || snapshot.state, 9, muted());
+  dot(footer, statusDotColor(snapshot, configured), 5);
+  text(footer, snapshot.note || snapshot.state, 8.5, muted(), "medium");
   const at = Math.max(...Object.values(snapshot.services).map((s) => s.at), 0);
   if (at) {
     footer.addSpacer();
-    dateLabel(footer, at, true);
+    dateLabel(footer, at, true, 8.5);
   }
   return widget;
 }
@@ -318,23 +401,31 @@ function addAccounts(parent, snapshot, limit) {
   const groups = SERVICES.map(([id, name]) => (snapshot.services[id]?.accountDetails || []).map((detail) => ({ id, name, detail })));
   const total = groups.reduce((sum, group) => sum + group.length, 0);
   if (!total) return;
-  parent.addSpacer(3);
-  text(parent, total > limit ? `账号明细（显示 ${limit}/${total}）` : "账号明细", 10, muted(), true);
+  const card = glassCard(parent, null, 14, [9, 11, 9, 11]);
+  card.spacing = 5;
+
+  const head = card.addStack();
+  head.centerAlignContent();
+  text(head, total > limit ? `账号明细（显示 ${limit}/${total}）` : "账号明细", 10, muted(), "semibold");
+  head.addSpacer();
+  text(head, `${total} 个`, 9, muted(), "medium");
+
   // Interleave providers so a long account list never pushes other providers out.
   const details = [];
   for (let i = 0; details.length < Math.min(total, limit); i++) {
     for (const group of groups) if (group[i] && details.length < limit) details.push(group[i]);
   }
   for (const { id, name, detail } of details) {
-    const row = parent.addStack();
+    const row = card.addStack();
     row.centerAlignContent();
-    row.spacing = 4;
-    text(row, `${name} · ${detail.name}`, 10, muted());
-    row.addSpacer();
-    if (Number.isFinite(detail.remaining5hPct)) text(row, `5h ${pctLabel(detail.remaining5hPct)}%`, 9, muted());
-    if (detail.resetAt > Date.now()) dateLabel(row, detail.resetAt);
+    row.spacing = 5;
     const pct = detail.remainingPct;
-    text(row, `${pctLabel(pct)}%`, 11, accent(id, pct), true);
+    dot(row, Number.isFinite(pct) ? accent(id, pct) : muted(), 5);
+    text(row, `${name} · ${detail.name}`, 10, ink(), "medium");
+    row.addSpacer();
+    if (Number.isFinite(detail.remaining5hPct)) text(row, `5h ${pctLabel(detail.remaining5hPct)}%`, 9, muted(), "medium");
+    if (detail.resetAt > Date.now()) dateLabel(row, detail.resetAt, false, 9);
+    text(row, `${pctLabel(pct)}%`, 11, accent(id, pct), "mono");
   }
 }
 
@@ -360,54 +451,59 @@ function renderWidget(snapshot, family, parameter = "", configured = true) {
     const service = services[id];
     if (Number.isFinite(service?.remainingPct)) {
       const ring = bar(widget, id, service.remainingPct, 36, "circular");
-      if (ring) text(ring, `${pctLabel(service.remainingPct)}%${service.stale ? "*" : ""}`, 10, ink(), true);
-      else text(widget, `${pctLabel(service.remainingPct)}%`, 15, ink(), true);
-      text(widget, SHORT_NAME[id], 8, muted(), true);
-    } else text(widget, "AI —", 12, muted(), true);
+      if (ring) text(ring, `${pctLabel(service.remainingPct)}%${service.stale ? "*" : ""}`, 10, ink(), "mono");
+      else text(widget, `${pctLabel(service.remainingPct)}%`, 15, ink(), "mono");
+      text(widget, SHORT_NAME[id], 8, muted(), "semibold");
+    } else text(widget, "AI —", 12, muted(), "semibold");
     return widget;
   }
   if (family === "accessoryRectangular") {
     const row = widget.addStack();
-    SERVICES.forEach(([id, name], i) => {
+    SERVICES.forEach(([id], i) => {
       if (i > 0) row.addSpacer();
-      addColumn(row, id, name, services[id], true);
+      addAccessoryColumn(row, id, services[id]);
     });
-    text(widget, state, 9, muted());
+    text(widget, state, 9, muted(), "medium");
     return widget;
   }
 
   if (family === "small") return renderSmall(widget, snapshot, configured);
 
-  widget.backgroundColor = Color.dynamic(new Color("f5f8ff"), new Color("141c2c"));
-  widget.setPadding(12, 13, 12, 13);
+  widget.backgroundColor = surfaceBg();
+  widget.setPadding(12, 14, 11, 14);
   const panel = widget.addStack();
   panel.layoutVertically();
-  panel.spacing = 5;
+  panel.spacing = 8;
+
   const header = panel.addStack();
   header.centerAlignContent();
-  header.spacing = 4;
-  text(header, "AI Quota", 14, ink(), true);
+  header.spacing = 6;
+  text(header, "AI Quota", 13.5, ink(), "bold");
+  dot(header, statusDotColor(snapshot, configured), 5);
+  text(header, state, 9.5, muted(), "medium");
   header.addSpacer();
   const at = Math.max(...Object.values(services).map((s) => s.at), 0);
-  text(header, state, 9, muted());
-  if (at) dateLabel(header, at);
+  if (at) dateLabel(header, at, true, 9.5);
   if (!configured) {
-    text(panel, "请在 Scriptable 中运行脚本填写 CPA", 11, muted());
+    const empty = glassCard(panel, null, 14, [14, 14, 14, 14]);
+    empty.spacing = 4;
+    text(empty, "尚未配置 CPA", 13, ink(), "semibold");
+    text(empty, "请在 Scriptable 中运行脚本填写 CPA 地址与管理 Key", 10.5, muted());
     widget.url = URLScheme.forRunningScript();
     return widget;
   }
-  if (setRefreshAction(widget, panel, header)) text(header, "↻", 12, muted(), true);
+  if (setRefreshAction(widget, panel, header)) addRefreshBadge(header);
 
-  panel.addSpacer();
   const row = panel.addStack();
   row.topAlignContent();
-  SERVICES.forEach(([id, name], i) => {
-    if (i > 0) row.addSpacer();
-    addColumn(row, id, name, services[id]);
-  });
-  if (family === "large" || family.startsWith("extraLarge")) addAccounts(panel, snapshot, family === "large" ? 5 : 8);
+  row.spacing = 10;
+  SERVICES.forEach(([id, name]) => addMediumCard(row, id, name, services[id]));
+
+  if (family === "large" || family.startsWith("extraLarge")) {
+    addAccounts(panel, snapshot, family === "large" ? 5 : 8);
+  }
   panel.addSpacer();
-  if (snapshot.note) text(panel, snapshot.note, 9, muted());
+  if (snapshot.note) text(panel, snapshot.note, 9, muted(), "medium");
   return widget;
 }
 
@@ -496,7 +592,8 @@ try {
   if (args.widgetAction?.id === REFRESH_ACTION) throw new Error("AI Quota 刷新失败");
   if (config.runsInWidget) {
     const widget = new ListWidget();
-    widget.addText("AI Quota 暂不可用");
+    widget.backgroundColor = surfaceBg();
+    text(widget, "AI Quota 暂不可用", 12, ink(), "semibold");
     widget.refreshAfterDate = new Date(Date.now() + REFRESH_MS);
     Script.setWidget(widget);
   } else if (config.runsInApp) {
