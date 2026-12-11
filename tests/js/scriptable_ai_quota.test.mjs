@@ -279,10 +279,10 @@ test("small layout emphasizes two quota cards, localizes status, and refreshes i
   assert.equal(panel.control.id, REFRESH);
   assert.equal(gpt.cornerRadius, gemini.cornerRadius);
   assert.notDeepEqual(gpt.backgroundColor, gemini.backgroundColor);
-  assert.match(labels(gpt), /ChatGPT \| 60 \| % \| 5h 80%/);
+  assert.match(labels(gpt), /ChatGPT \| 60 \| % \| 5h 80% \| 重置/);
   assert.match(labels(gemini), /Gemini \| 92 \| % \| 5h 80%/);
   assert.ok(walk(gpt).some((node) => node.value === "60" && node.font.monospaced && node.font.size > 12));
-  assert.ok(walk(gpt).some((node) => node.progress?.value === 60 && node.progress.thickness === 3.5));
+  assert.ok(walk(gpt).some((node) => node.progress?.value === 60 && node.progress.thickness === 3));
   assert.match(labels(footer), /已更新/);
   assert.ok(walk(footer).some((node) => node.style === "clock"));
   assert.doesNotMatch(labels(widget), /账号明细|gpt-1|主额度重置/);
@@ -292,7 +292,7 @@ test("small layout emphasizes two quota cards, localizes status, and refreshes i
   assert.equal(h.requests.length, 8);
   h.mode("offline");
   await h.run({ ...options, widgetAction: { id: REFRESH } });
-  assert.match(labels(await h.run(options)), /ChatGPT \| 60 \| % \| 缓存 · 5h 80%.*Gemini \| 92 \| % \| 缓存 · 5h 80%.*连接失败或超时/);
+  assert.match(labels(await h.run(options)), /ChatGPT \| 60 \| % \| 缓存 · 5h 80% \| 重置.*Gemini \| 92 \| % \| 缓存 · 5h 80%.*连接失败或超时/);
 });
 
 test("small layout distinguishes zero from unavailable and keeps the reset hint when there is no short window", async () => {
