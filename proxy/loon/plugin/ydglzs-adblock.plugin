@@ -3,10 +3,10 @@
 #!homepage=https://github.com/xp9477/xp-toolkit
 #!author=xp9477
 
-[Script]
+[Rewrite]
 
 # 拦截主配置接口 - 伪装VIP状态
-http-response ^https?:\/\/jcc\.tftplay\.com\/config\/info(?:\/|\?|$) script-path=https://raw.githubusercontent.com/xp9477/xp-toolkit/main/proxy/loon/script/tftplay-vip.js, requires-body=true, timeout=10
+response if ${url} ~= /^https?:\/\/jcc\.tftplay\.com\/config\/info(?:\/|\?|$)/ then response.json.jq("if type == \"object\" and (.data | type) == \"object\" then .data |= (.payStatus = true | .adTypeShow = \"\" | .adShowTime = \"0\" | (if (.userResult | type) == \"object\" and (.userResult.user | type) == \"object\" then .userResult.user.vip = true else . end)) else . end")
 
 [MITM]
 hostname = jcc.tftplay.com

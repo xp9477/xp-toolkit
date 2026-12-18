@@ -4,10 +4,10 @@
 #!author=xp9477
 #!icon=https://raw.githubusercontent.com/xp9477/xp-toolkit/main/proxy/loon/icon/yangjibao.png
 
-[Script]
+[Rewrite]
 
 # 拦截账户接口 - 伪装VIP状态
-http-response ^https?:\/\/app-api\.yangjibao\.com\/users\/v1\/account script-path=https://raw.githubusercontent.com/xp9477/xp-toolkit/main/proxy/loon/script/yangjibao-vip.js, requires-body=true, timeout=10
+response if ${url} ~= /^https?:\/\/app-api\.yangjibao\.com\/users\/v1\/account/ then response.json.jq("if type == \"object\" and (.data | type) == \"object\" then .data |= (.vip_label = true | .is_pay = true | .vip_expiry_date = \"2099-12-31\" | .subscribe_status = 1) else . end")
 
 [MITM]
 hostname = app-api.yangjibao.com
