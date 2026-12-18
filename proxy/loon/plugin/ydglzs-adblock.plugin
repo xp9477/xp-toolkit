@@ -6,7 +6,7 @@
 [Rewrite]
 
 # 拦截主配置接口 - 伪装VIP状态
-response if ${url} ~= /^https?:\/\/jcc\.tftplay\.com\/config\/info(?:\/|\?|$)/ then response.json.jq("if type == \"object\" and (.data | type) == \"object\" then .data |= (.payStatus = true | .adTypeShow = \"\" | .adShowTime = \"0\" | (if (.userResult | type) == \"object\" and (.userResult.user | type) == \"object\" then .userResult.user.vip = true else . end)) else . end")
+response if ${url} ~= /^https?:\/\/(?:jcc\.tftplay\.com|tft\.miplus\.cloud)\/config\/info(?:\/|\?|$)/ then response.json.jq("if type == \"object\" and (.data | type) == \"object\" then .data |= (.payStatus = true | .adTypeShow = \"\" | .adShowTime = \"0\" | (if (.userResult | type) == \"object\" and (.userResult.user | type) == \"object\" then .userResult.user.vip = true else . end)) else . end")
 
 [MITM]
-hostname = jcc.tftplay.com
+hostname = jcc.tftplay.com, tft.miplus.cloud

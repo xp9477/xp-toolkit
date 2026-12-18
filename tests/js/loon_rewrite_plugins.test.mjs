@@ -75,16 +75,18 @@ const cases = [
     name: "TFT",
     pluginPath: "proxy/loon/plugin/ydglzs-adblock.plugin",
     removedScript: "proxy/loon/script/tftplay-vip.js",
-    hostname: "jcc.tftplay.com",
-    pattern: String.raw`^https?:\/\/jcc\.tftplay\.com\/config\/info(?:\/|\?|$)`,
+    hostname: "jcc.tftplay.com, tft.miplus.cloud",
+    pattern: String.raw`^https?:\/\/(?:jcc\.tftplay\.com|tft\.miplus\.cloud)\/config\/info(?:\/|\?|$)`,
     filter: String.raw`if type == "object" and (.data | type) == "object" then .data |= (.payStatus = true | .adTypeShow = "" | .adShowTime = "0" | (if (.userResult | type) == "object" and (.userResult.user | type) == "object" then .userResult.user.vip = true else . end)) else . end`,
     allowedUrls: [
       "https://jcc.tftplay.com/config/info",
       "https://jcc.tftplay.com/config/info/",
       "https://jcc.tftplay.com/config/info?platform=ios",
+      "https://tft.miplus.cloud/config/info/s5",
     ],
     ignoredUrls: [
       "https://jcc.tftplay.com/config/information",
+      "https://static.tftplay.com/config/info/s5",
       "https://example.com/config/info",
     ],
     fixtures: [
