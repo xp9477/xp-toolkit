@@ -51,8 +51,10 @@ def response(obj=None, *, success=True, status=200, cookie=False):
     return result
 
 
-def login():
-    return response({"userId": "private-user"}, cookie=True)
+def login(before=113):
+    return response({"userId": "private-user"}, cookie=True), response(
+        {"availablePoints": before}
+    )
 
 
 def signed():
@@ -71,6 +73,8 @@ class SFTests(unittest.TestCase):
         self.notify = self.enterContext(patch.object(sf.notify, "send"))
         self.now = self.enterContext(patch.object(sf, "datetime")).now.return_value
         self.now.hour = 8
+        self.channels = sf.TASK_CHANNELS
+        self.enterContext(patch.object(sf, "TASK_CHANNELS", ("1",)))
         self.sleep = self.enterContext(patch.object(sf.time, "sleep"))
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
 
@@ -82,6 +86,207 @@ class SFTests(unittest.TestCase):
     def requests_sent(self):
         return [call.args[0] for call in self.send.call_args_list]
 
+    def test_pending_sign_reward_distinguishes_points_from_physical_goods(self):
+        self.now.hour = 22
+        packages = [
+            {"productType": "SFM", "detailValue": "1234567"},
+            {
+                "productType": "SFP",
+                "detailValue": "99",
+                "productDrawVOS": [{"commodityCount": "4"}],
+            },
+        ]
+        self.assertEqual(
+            self.execute(
+                [
+                    *login(),
+                    response({"hasFinishSign": 2, "countDay": 2}),
+                    response(packages),
+                    response({"taskTitleLevels": []}),
+                    response({"availablePoints": 117}),
+                ]
+            ),
+            0,
+        )
+        self.assertEqual(
+            [urlsplit(r.url).path for r in self.requests_sent()],
+            [sf.LOGIN, sf.BALANCE, sf.SIGN, sf.SIGN_REWARD, sf.TASKS, sf.BALANCE],
+        )
+        self.assertEqual(json.loads(self.requests_sent()[3].body), {})
+        message = self.notify.call_args.args[1]
+        self.assertIn("已补领签到奖励", message)
+        self.assertIn("签到积分 +4", message)
+        self.assertIn("本次净增 +4", message)
+        self.assertNotIn("1234567", message)
+
+    def test_unconfirmed_sign_reward_is_not_retried_or_reported_as_success(self):
+        for reward in (
+            response([]),
+            response([{}]),
+            response(success=False),
+            requests.Timeout("private"),
+        ):
+            self.send.reset_mock()
+            self.assertEqual(
+                self.execute([*login(), response({"hasFinishSign": "2"}), reward]), 1
+            )
+            self.assertEqual(self.send.call_count, 4)
+            self.assertIn("签到补领", self.notify.call_args.args[1])
+
+    def test_four_channels_deduplicate_and_use_source_channel_for_weekly_rewards(self):
+        self.assertEqual(self.channels, ("1", "2", "3", "4"))
+        weekly = {**daily("browse"), "taskPeriod": "W", "actionType": "06"}
+        claim = {
+            **daily("ready"),
+            "taskPeriod": "W",
+            "status": 1,
+            "taskId": "a",
+            "strategyId": 1,
+        }
+        groups = [
+            [daily("done"), daily("ready")],
+            [weekly, {**daily("done"), "status": 3}],
+            [claim, weekly, {**daily("ship"), "actionType": "0511"}],
+            [
+                weekly,
+                claim,
+                {**daily("activity"), "taskPeriod": "W", "actionType": "0504"},
+            ],
+        ]
+        with patch.object(sf, "TASK_CHANNELS", self.channels):
+            self.assertEqual(
+                self.execute(
+                    [
+                        *login(),
+                        signed(),
+                        *[response({"taskTitleLevels": g}) for g in groups],
+                        response({"point": 2}),
+                        response(),
+                        response([{"point": 1}]),
+                        response({"availablePoints": 116}),
+                    ]
+                ),
+                0,
+            )
+        requests_sent = self.requests_sent()[3:]
+        self.assertEqual(
+            [urlsplit(r.url).path for r in requests_sent],
+            [sf.TASKS] * 4 + [sf.CLAIM, sf.FINISH, sf.REWARD, sf.BALANCE],
+        )
+        bodies = [json.loads(r.body) for r in requests_sent]
+        self.assertEqual([b["channelType"] for b in bodies[:4]], list(self.channels))
+        self.assertEqual(bodies[4]["channelType"], "3")
+        self.assertEqual(bodies[5], {"taskCode": "browse"})
+        self.assertEqual(bodies[6], {"channelType": "2", "deviceId": "mock-device"})
+        self.assertIn("完成 1 项周任务", self.notify.call_args.args[1])
+
+    def test_partial_channel_failure_still_processes_other_channels(self):
+        with patch.object(sf, "TASK_CHANNELS", ("1", "2")):
+            self.assertEqual(
+                self.execute(
+                    [
+                        *login(),
+                        signed(),
+                        response(success=False),
+                        response({"taskTitleLevels": [daily("second")]}),
+                        response(),
+                        response([{"point": 2}]),
+                        response({"availablePoints": 115}),
+                    ]
+                ),
+                1,
+            )
+        self.assertIn("领取 2 积分", self.output.getvalue())
+        self.assertIn("渠道 1", self.notify.call_args.args[1])
+
+    def test_streak_progress_and_shipping_only_claim_when_eligible(self):
+        claim = {
+            **daily("streak"),
+            "taskPeriod": "T",
+            "title": "连签7天",
+            "process": "7/7",
+            "status": 1,
+            "taskId": "abc",
+            "strategyId": 2,
+        }
+        tasks = [
+            claim,
+            {**claim, "taskCode": "short", "process": "3/7"},
+            {**claim, "taskCode": "invalid", "process": "unknown"},
+            {**claim, "taskCode": "wait", "status": 2, "taskPeriod": "D"},
+            {
+                **daily("ship"),
+                "actionType": "0107",
+                "status": 1,
+                "taskId": "ship",
+                "strategyId": 1,
+            },
+            {**daily("goods"), "title": "用积分兑换任意礼品"},
+        ]
+        self.assertEqual(
+            self.execute(
+                [
+                    *login(),
+                    signed(),
+                    response({"taskTitleLevels": tasks}),
+                    response({"point": 3}),
+                    response({"point": 5}),
+                    response({"availablePoints": 121}),
+                ]
+            ),
+            0,
+        )
+        self.assertEqual(
+            [
+                json.loads(r.body)["taskCode"]
+                for r in self.requests_sent()
+                if urlsplit(r.url).path == sf.CLAIM
+            ],
+            ["streak", "ship"],
+        )
+        self.assertIn("寄件积分 +5", self.notify.call_args.args[1])
+        self.assertIn("本次净增 +8", self.notify.call_args.args[1])
+
+    def test_evening_uses_net_change_even_if_reward_has_no_amount(self):
+        self.now.hour = 22
+        for before, after in [(0, 0), (12, 11), (0, 3)]:
+            self.assertEqual(
+                self.execute(
+                    [
+                        response({"userId": "user", "availablePoints": before}),
+                        signed(),
+                        response({"availablePoints": after}),
+                    ],
+                    WEB_ACCOUNT,
+                ),
+                0,
+            )
+        self.notify.assert_called_once()
+        self.assertIn("余额 0 → 3", self.notify.call_args.args[1])
+
+    def test_evening_uses_confirmed_award_if_balance_unavailable(self):
+        self.now.hour = 22
+        package = {"productType": "SFP", "detailValue": "2"}
+        for state in (1, 0):
+            self.assertEqual(
+                self.execute(
+                    [
+                        *login(),
+                        response(
+                            {
+                                "hasFinishSign": state,
+                                "integralTaskSignPackageVOList": [package],
+                            }
+                        ),
+                        requests.Timeout("private"),
+                    ],
+                    {**ACCOUNT, "skip_tasks": True},
+                ),
+                0,
+            )
+        self.notify.assert_called_once()
+        self.assertIn("签到积分 +2", self.notify.call_args.args[1])
+
     def test_only_evening_suppresses_success_for_pending_shipping(self):
         task = {**daily("intl"), "actionType": "0107"}
         for hour in (22, 8):
@@ -89,7 +294,7 @@ class SFTests(unittest.TestCase):
             self.assertEqual(
                 self.execute(
                     [
-                        login(),
+                        *login(),
                         signed(),
                         response({"taskTitleLevels": [task]}),
                         response({"availablePoints": 113}),
@@ -107,7 +312,7 @@ class SFTests(unittest.TestCase):
         for points in (0, 3):
             responses.extend(
                 [
-                    login(),
+                    *login(),
                     signed(),
                     response({"taskTitleLevels": [daily("view")]}),
                     response(),
@@ -138,7 +343,7 @@ class SFTests(unittest.TestCase):
         with patch.object(sf.time, "time", return_value=1700000000):
             code = self.execute(
                 [
-                    login(),
+                    *login(95),
                     response(sign),
                     response({"taskTitleLevels": tasks}),
                     response(),
@@ -151,7 +356,7 @@ class SFTests(unittest.TestCase):
         sent = self.requests_sent()
         self.assertEqual(
             [urlsplit(r.url).path for r in sent],
-            [sf.LOGIN, sf.SIGN, sf.TASKS, sf.FINISH, sf.REWARD, sf.BALANCE],
+            [sf.LOGIN, sf.BALANCE, sf.SIGN, sf.TASKS, sf.FINISH, sf.REWARD, sf.BALANCE],
         )
         self.assertEqual(
             parse_qs(urlsplit(sent[0].url).query),
@@ -181,17 +386,17 @@ class SFTests(unittest.TestCase):
         self.assertTrue(
             all(call.kwargs["timeout"] == 30 for call in self.send.call_args_list)
         )
-        self.assertEqual(sent[1].headers["deviceid"], "mock-device")
-        self.assertEqual(sent[1].headers["channel"], "weixin")
+        self.assertEqual(sent[2].headers["deviceid"], "mock-device")
+        self.assertEqual(sent[2].headers["channel"], "weixin")
         self.assertEqual(
-            json.loads(sent[1].body), {"comeFrom": "vioin", "channelFrom": "SFAPP"}
+            json.loads(sent[2].body), {"comeFrom": "vioin", "channelFrom": "SFAPP"}
         )
         self.assertEqual(
-            json.loads(sent[2].body), {"deviceId": "mock-device", "channelType": "1"}
+            json.loads(sent[3].body), {"deviceId": "mock-device", "channelType": "1"}
         )
-        self.assertEqual(sent[2].body, sent[4].body)
-        self.assertEqual(json.loads(sent[3].body), {"taskCode": "new"})
-        self.assertEqual(sent[5].headers["channel"], "appqiandao")
+        self.assertEqual(sent[3].body, sent[5].body)
+        self.assertEqual(json.loads(sent[4].body), {"taskCode": "new"})
+        self.assertEqual(sent[6].headers["channel"], "appqiandao")
         message = self.notify.call_args.args[1]
         for field in (
             "测试",
@@ -199,7 +404,8 @@ class SFTests(unittest.TestCase):
             "礼包 1 个",
             "完成 1 项",
             "领取 5 积分",
-            "可用积分 100",
+            "本次净增 +5 积分",
+            "余额 95 → 100",
         ):
             self.assertIn(field, message)
         self.assertNotIn("private", self.output.getvalue() + message)
@@ -239,7 +445,7 @@ class SFTests(unittest.TestCase):
                     response({"userId": "member-2"}),
                     signed(),
                     response({"availablePoints": 50}),
-                    login(),
+                    *login(),
                     signed(),
                     response({"availablePoints": 10}),
                 ],
@@ -250,7 +456,15 @@ class SFTests(unittest.TestCase):
         sent = self.requests_sent()
         self.assertEqual(
             [urlsplit(r.url).path for r in sent],
-            [sf.BALANCE, sf.SIGN, sf.BALANCE, sf.LOGIN, sf.SIGN, sf.BALANCE],
+            [
+                sf.BALANCE,
+                sf.SIGN,
+                sf.BALANCE,
+                sf.LOGIN,
+                sf.BALANCE,
+                sf.SIGN,
+                sf.BALANCE,
+            ],
         )
         for req in sent[:3]:
             self.assertEqual(req.headers["Cookie"], "sessionId=mock-private-session-id")
@@ -302,8 +516,8 @@ class SFTests(unittest.TestCase):
             response({"hasFinishSign": "false"}),
         ):
             self.send.reset_mock()
-            self.assertNotEqual(self.execute([login(), error]), 0)
-            self.assertEqual(self.send.call_count, 2)
+            self.assertNotEqual(self.execute([*login(), error]), 0)
+            self.assertEqual(self.send.call_count, 3)
 
     def test_empty_list_is_distinct_from_failed_query(self):
         for tasks, expected in (
@@ -313,7 +527,7 @@ class SFTests(unittest.TestCase):
         ):
             self.assertEqual(
                 self.execute(
-                    [login(), signed(), tasks, response({"availablePoints": 0})]
+                    [*login(), signed(), tasks, response({"availablePoints": 0})]
                 ),
                 expected,
             )
@@ -321,7 +535,7 @@ class SFTests(unittest.TestCase):
     def test_finish_and_reward_failures_do_not_block_later_tasks(self):
         code = self.execute(
             [
-                login(),
+                *login(),
                 signed(),
                 response({"taskTitleLevels": [daily("a"), daily("b"), daily("c")]}),
                 response(success=False),
@@ -334,7 +548,7 @@ class SFTests(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertEqual(
-            [urlsplit(r.url).path for r in self.requests_sent()[3:]],
+            [urlsplit(r.url).path for r in self.requests_sent()[4:]],
             [sf.FINISH, sf.FINISH, sf.REWARD, sf.FINISH, sf.REWARD, sf.BALANCE],
         )
         self.assertIn("领取 8 积分", self.output.getvalue())
@@ -351,7 +565,7 @@ class SFTests(unittest.TestCase):
         self.assertEqual(
             self.execute(
                 [
-                    login(),
+                    *login(),
                     signed(),
                     response({"taskTitleLevels": tasks}),
                     response(),
@@ -362,19 +576,23 @@ class SFTests(unittest.TestCase):
             0,
         )
         sent = self.requests_sent()
-        self.assertEqual(len(sent), 6)
-        self.assertEqual(json.loads(sent[3].body), {"taskCode": "view"})
+        self.assertEqual(len(sent), 7)
+        self.assertEqual(json.loads(sent[4].body), {"taskCode": "view"})
         self.assertIn("保留 3 项寄件任务", self.notify.call_args.args[1])
 
     def test_claim_ready_shipping_rewards_including_monthly_without_finish(self):
         self.now.hour = 22
         ids = {"strategyId": 15, "taskId": "id", "taskCode": "ship"}
         task = {**ids, "taskPeriod": "M", "status": "1", "actionType": "0106"}
-        tasks = [task, {**task, "status": 3}, {**task, "status": 2}]
+        tasks = [
+            task,
+            {**task, "status": 3, "taskCode": "another"},
+            {**task, "status": 2, "taskCode": "pending"},
+        ]
         self.assertEqual(
             self.execute(
                 [
-                    login(),
+                    *login(),
                     signed(),
                     response({"taskTitleLevels": tasks}),
                     response(),
@@ -384,10 +602,10 @@ class SFTests(unittest.TestCase):
             0,
         )
         sent = self.requests_sent()
-        self.assertEqual(len(sent), 5)
-        self.assertEqual(urlsplit(sent[3].url).path, sf.CLAIM)
+        self.assertEqual(len(sent), 6)
+        self.assertEqual(urlsplit(sent[4].url).path, sf.CLAIM)
         self.assertEqual(
-            json.loads(sent[3].body),
+            json.loads(sent[4].body),
             {**ids, "channelType": "1", "deviceId": "mock-device"},
         )
         self.assertIn("另领取 1 项待领奖励", self.notify.call_args.args[1])
@@ -406,7 +624,7 @@ class SFTests(unittest.TestCase):
         self.assertEqual(
             self.execute(
                 [
-                    login(),
+                    *login(),
                     signed(),
                     response({"taskTitleLevels": [task]}),
                     response({"point": 0}),
@@ -429,7 +647,7 @@ class SFTests(unittest.TestCase):
         self.assertEqual(
             self.execute(
                 [
-                    login(),
+                    *login(),
                     signed(),
                     response({"taskTitleLevels": [task]}),
                     response(success=False),
@@ -448,7 +666,7 @@ class SFTests(unittest.TestCase):
             self.assertEqual(
                 self.execute(
                     [
-                        login(),
+                        *login(),
                         signed(),
                         response({"taskTitleLevels": [daily("a")]}),
                         response(),
@@ -461,11 +679,11 @@ class SFTests(unittest.TestCase):
 
     def test_sign_only_and_optional_balance_failure(self):
         code = self.execute(
-            [login(), signed(), requests.Timeout("private")],
+            [*login(), signed(), requests.Timeout("private")],
             {**ACCOUNT, "skip_tasks": True},
         )
         self.assertEqual(code, 0)
-        self.assertEqual(self.send.call_count, 3)
+        self.assertEqual(self.send.call_count, 4)
         self.sleep.assert_not_called()
         self.assertIn("今日已签到", self.notify.call_args.args[1])
         self.assertIn("积分查询不可用", self.notify.call_args.args[1])
@@ -477,7 +695,7 @@ class SFTests(unittest.TestCase):
         self.assertEqual(
             self.execute(
                 [
-                    login(),
+                    *login(),
                     signed(),
                     response({"availablePoints": 0}),
                     response({"userId": 2}),

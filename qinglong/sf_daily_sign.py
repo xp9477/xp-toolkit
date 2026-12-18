@@ -12,8 +12,8 @@ env:
 - channel、device_id 分别取自积分页请求头 channel 和请求体 deviceId。
 - 可选 user_agent、account_name（显示名）和 skip_tasks（默认 false，仅签到和查积分时设为 true）。
 - 迁移上游 token.json 时取 sf 对象的内容，旧版 cookies、user_id 需换成 sign。请勿公开凭据。
-- 实际寄件由本人完成，脚本保留任务进度，待领取时自动领积分（包括月度累计寄件）。
-- 北京时间 22 点这一轮仅在领到积分或成功领取待领奖励时推送，早间通知和失败告警照常。
+- 合并四个渠道的任务，执行日常和每周浏览任务。寄件、连签、积分活动仅在达标后领奖。
+- 北京时间 22 点这一轮无新增积分时静默，早间通知和失败告警照常。
 - 登录、签到或积分任务失败时返回非零退出码。积分余额仅供展示，查询失败不影响签到。
 
 移植自 https://github.com/Cat-zaizai/ZaiZaiCat-Checkin/tree/ee63c5d4e66f2dd53cf4907f8a62eb60d59a37dc/script/sf
@@ -61,6 +61,10 @@ ORIGIN = "https://mcs-mimp-web.sf-express.com"
 LOGIN = "/mcs-mimp/share/app/shareLogin"
 POST = "/mcs-mimp/commonPost/"
 SIGN = POST + "~memberNonactivity~integralTaskSignPlusService~automaticSignFetchPackage"
+SIGN_REWARD = (
+    POST + "~memberNonactivity~integralTaskSignPlusService~getUnFetchPointAndDiscount"
+)
+TASK_CHANNELS = ("1", "2", "3", "4")
 TASKS = (
     POST + "~memberNonactivity~integralTaskStrategyService~queryPointTaskAndSignFromES"
 )
@@ -129,7 +133,7 @@ def extract_task_code(task: dict) -> str | int:
 
 def is_shipping_task(task: dict) -> bool:
     action = str(task.get("actionType", ""))
-    if action in {"0106", "0107"}:
+    if action in {"0106", "0107", "0511"}:
         return True
     title = str(task.get("title") or "")
     if action in {"06", "07"} or title.startswith(("浏览", "查看", "点击")):
@@ -145,6 +149,31 @@ def number(value: object, field: str) -> int:
     return int(value)
 
 
+def sign_points(packages: list) -> int:
+    """实物的 detailValue 可能是订单号，只累加积分类型的奖励。"""
+    points = 0
+    for package in packages:
+        if not isinstance(package, dict) or package.get("productType") != "SFP":
+            continue
+        draws = package.get("productDrawVOS")
+        if isinstance(draws, list) and draws:
+            values = [d.get("commodityCount") for d in draws if isinstance(d, dict)]
+        else:
+            values = [package.get("detailValue")]
+        for value in values:
+            if re.fullmatch(r"[0-9]{1,12}", str(value)):
+                points += int(value)
+    return points
+
+
+def streak_ready(task: dict) -> bool:
+    progress = str(task.get("process") or "").strip(" ;")
+    if not progress:
+        return True  # 无进度明细时以服务端的待领取状态为准
+    match = re.fullmatch(r"([0-9]+)\s*/\s*([0-9]+)", progress)
+    return bool(match and int(match[1]) >= int(match[2]) > 0)
+
+
 class SFClient:
     def __init__(self, account: dict, session: requests.Session):
         self.session = session
@@ -154,6 +183,7 @@ class SFClient:
         self.device_id = account["device_id"].strip()
         self.ua = (account.get("user_agent") or "").strip()
         self.user_id = ""
+        self.initial_balance: int | None = None
 
     def request(self, operation: str, method: str, path: str, **kwargs):
         try:
@@ -168,6 +198,8 @@ class SFClient:
             raise ApiError(
                 f"{operation} 请求或解析失败 ({type(exc).__name__})"
             ) from None
+        if isinstance(result, dict) and str(result.get("errorCode")) == "100111":
+            raise ApiError(f"{operation} 登录已失效，请更新账号凭据")
         if (
             not isinstance(result, dict)
             or result.get("success") is not True
@@ -193,6 +225,10 @@ class SFClient:
             if not user_id:
                 raise ApiError("网页会话未返回用户标识，请更新 session_id")
             self.user_id = quote(str(user_id), safe="")
+            try:
+                self.initial_balance = number(data.get("availablePoints"), "可用积分")
+            except ApiError:
+                print("执行前积分不可用")
             return
 
         data = self.request(
@@ -217,6 +253,10 @@ class SFClient:
                 cookie.path = "/mcs-mimp/"
                 self.session.cookies.set_cookie(cookie)
         self.user_id = quote(str(user_id), safe="")
+        try:
+            self.initial_balance = self.balance()
+        except ApiError:
+            print("执行前积分不可用")
 
     def post(self, operation: str, path: str, body: dict):
         timestamp = str(int(time.time() * 1000))
@@ -240,7 +280,7 @@ class SFClient:
             "cache-control": "no-cache",
             "pragma": "no-cache",
         }
-        if path in (SIGN, BALANCE):
+        if path in (SIGN, SIGN_REWARD, BALANCE):
             headers.update(
                 {
                     "deviceid": self.device_id,
@@ -249,7 +289,7 @@ class SFClient:
                     "priority": "u=3, i",
                 }
             )
-        if path == SIGN:
+        if path in (SIGN, SIGN_REWARD):
             headers["referer"] = (
                 ORIGIN
                 + f"/superWelfare?userId={self.user_id}&path=/superWelfare&supportShare=YES&from=appIndex&tab=1"
@@ -266,81 +306,138 @@ class SFClient:
             )
         return self.request(operation, "POST", path, headers=headers, json=body)
 
-    def check_in(self) -> str:
+    def check_in(self) -> tuple[str, int]:
         data = self.post("签到", SIGN, {"comeFrom": "vioin", "channelFrom": "SFAPP"})
-        if not isinstance(data, dict) or str(data.get("hasFinishSign")) not in (
-            "0",
-            "1",
-        ):
+        state = str(data.get("hasFinishSign")) if isinstance(data, dict) else ""
+        if state not in ("0", "1", "2"):
             raise ApiError("签到状态缺失或格式异常")
-        status = "今日已签到" if str(data["hasFinishSign"]) == "1" else "签到成功"
+        status = {"0": "签到成功", "1": "今日已签到", "2": "已补领签到奖励"}[state]
+        packages = data.get("integralTaskSignPackageVOList") or []
+        if state == "2":
+            packages = self.post("签到补领", SIGN_REWARD, {})
+            if (
+                not isinstance(packages, list)
+                or not packages
+                or not all(isinstance(item, dict) and item for item in packages)
+            ):
+                raise ApiError("签到补领未返回奖励")
         if data.get("countDay") is not None:
             status += f"，连续 {number(data['countDay'], '签到天数')} 天"
-        packages = data.get("integralTaskSignPackageVOList")
-        if isinstance(packages, list) and packages:
+        points = 0
+        if state != "1" and isinstance(packages, list) and packages:
             status += f"，礼包 {len(packages)} 个"
+            points = sign_points(packages)
+            if points:
+                status += f"，签到积分 +{points}"
             for package in packages:
                 if isinstance(package, dict) and package.get("commodityName"):
                     print(
                         f"签到礼包 {package['commodityName']}，有效期至 {package.get('invalidDate') or '未知'}"
                     )
-        return status
+        return status, points
+
+    def task_body(self, channel: str) -> dict:
+        return {"channelType": channel, "deviceId": self.device_id}
+
+    def collect_tasks(self) -> tuple[list[tuple[str, dict]], list[str]]:
+        # 同一任务只执行一次。已完成优先于待领取，待领取优先于去完成。
+        priority = {"2": 1, "1": 2, "3": 3}
+        selected = {}
+        failures = []
+        for channel in TASK_CHANNELS:
+            try:
+                data = self.post("查询积分任务", TASKS, self.task_body(channel))
+                tasks = data.get("taskTitleLevels") if isinstance(data, dict) else None
+                if not isinstance(tasks, list):
+                    raise ApiError("积分任务列表缺失或格式异常")
+            except ApiError as exc:
+                failures.append(f"渠道 {channel} {exc}")
+                continue
+            for index, task in enumerate(tasks, 1):
+                if not isinstance(task, dict) or not task.get("taskPeriod"):
+                    failures.append(f"渠道 {channel} 任务 {index} 格式异常")
+                    continue
+                status = str(task.get("status"))
+                if status not in priority:
+                    failures.append(f"渠道 {channel} 任务 {index} 状态异常")
+                    continue
+                code = extract_task_code(task)
+                key = str(code) if code else (channel, index)
+                previous = selected.get(key)
+                if (
+                    previous is None
+                    or priority[status] > priority[str(previous[1]["status"])]
+                ):
+                    selected[key] = (channel, task)
+        return list(selected.values()), failures
+
+    def claim(self, task: dict, channel: str) -> int | None:
+        ids = {
+            "strategyId": normalize_id(task.get("strategyId")),
+            "taskId": normalize_id(task.get("taskId")),
+            "taskCode": extract_task_code(task),
+        }
+        if not all(ids.values()):
+            raise ApiError("缺少领取参数")
+        result = self.post("领取待领积分", CLAIM, {**self.task_body(channel), **ids})
+        amount = result.get("point") if isinstance(result, dict) else None
+        if amount is None:
+            amount = task.get("awardIntegral")
+        return number(amount, "待领奖励积分") if amount is not None else None
 
     def daily_tasks(self) -> tuple[str, list[str], bool]:
-        body = {"channelType": "1", "deviceId": self.device_id}
-        data = self.post("查询积分任务", TASKS, body)
-        tasks = data.get("taskTitleLevels") if isinstance(data, dict) else None
-        if not isinstance(tasks, list):
-            raise ApiError("积分任务列表缺失或格式异常")
+        tasks, failures = self.collect_tasks()
         completed = points = skipped = pending_shipping = claimed = 0
-        failures = []
+        claimed_points = shipping_points = pending_streaks = 0
         pending = []
-        for index, task in enumerate(tasks, 1):
-            if not isinstance(task, dict) or not task.get("taskPeriod"):
-                failures.append(f"任务 {index} 格式异常")
-                continue
+        for index, (channel, task) in enumerate(tasks, 1):
+            period = task["taskPeriod"]
+            status = str(task["status"])
+            title = str(task.get("title") or "")
             shipping = is_shipping_task(task)
-            status = str(task.get("status"))
-            if status == "3" or (task["taskPeriod"] != "D" and not shipping):
+            streak = "连签" in title or "连续签到" in title
+            if status == "3" or not (period in ("D", "W") or shipping or streak):
                 continue
-            # 积分页 1=待领取、2=去完成、3=已完成。先领取已有奖励，再做日常任务。
+            if streak and (status != "1" or not streak_ready(task)):
+                pending_streaks += 1
+                continue
             if status == "1":
-                ids = {
-                    key: normalize_id(task.get(key))
-                    for key in ("strategyId", "taskId", "taskCode")
-                }
-                if not all(ids.values()):
-                    failures.append(f"任务 {index} 缺少领取参数")
-                    continue
                 try:
-                    result = self.post("领取待领积分", CLAIM, {**body, **ids})
-                    # 领取成功时可能只返回成功标志。若有明确分值，以实际分值为准。
-                    amount = result.get("point") if isinstance(result, dict) else None
-                    if amount is None:
-                        amount = task.get("awardIntegral")
-                    if amount is None or number(amount, "待领奖励积分") > 0:
-                        claimed += 1
+                    amount = self.claim(task, channel)
+                    claimed += 1
+                    if shipping:
+                        shipping_points += amount or 0
+                    else:
+                        claimed_points += amount or 0
                 except ApiError as exc:
                     failures.append(f"任务 {index} {exc}")
                 continue
-            if status != "2":
-                failures.append(f"任务 {index} 状态异常")
-                continue
             if shipping:
                 pending_shipping += 1
+                continue
+            action = str(task.get("actionType", ""))
+            if period == "W" and action != "06":
+                continue
+            if action in ("0504", "0505", "0506") or any(
+                word in title for word in ("兑换", "积分兑", "生活特权福利")
+            ):
                 continue
             code = extract_task_code(task)
             if not code:
                 skipped += 1
                 continue
-            pending.append((index, code))
+            pending.append((index, code, channel, period))
 
-        for index, code in pending:
+        weekly = 0
+        for index, code, channel, period in pending:
             time.sleep(random.uniform(10, 15))
             try:
                 self.post("完成任务", FINISH, {"taskCode": code})
-                completed += 1
-                rewards = self.post("领取积分", REWARD, body)
+                if period == "W":
+                    weekly += 1
+                else:
+                    completed += 1
+                rewards = self.post("领取积分", REWARD, self.task_body(channel))
                 if not isinstance(rewards, list) or not all(
                     isinstance(item, dict) for item in rewards
                 ):
@@ -348,14 +445,23 @@ class SFClient:
                 points += sum(number(item.get("point"), "奖励积分") for item in rewards)
             except ApiError as exc:
                 failures.append(f"任务 {index} {exc}")
-        report = f"完成 {completed} 项日常任务，领取 {points} 积分"
+        report = f"完成 {completed} 项日常任务"
+        if weekly:
+            report += f"，完成 {weekly} 项周任务"
+        report += f"，领取 {points} 积分"
         if claimed:
             report += f"，另领取 {claimed} 项待领奖励"
+        if claimed_points:
+            report += f"，补领积分 +{claimed_points}"
+        if shipping_points:
+            report += f"，寄件积分 +{shipping_points}"
         if pending_shipping:
             report += f"，保留 {pending_shipping} 项寄件任务，等待实际寄件"
+        if pending_streaks:
+            report += f"，保留 {pending_streaks} 项连签任务"
         if skipped:
             report += f"，跳过 {skipped} 项无任务代码的任务"
-        return report, failures, points > 0 or claimed > 0
+        return report, failures, points + claimed_points + shipping_points > 0
 
     def balance(self) -> int:
         data = self.post("查询积分", BALANCE, {})
@@ -403,24 +509,33 @@ class Script:
             client = SFClient(self.account, session)
             try:
                 client.login()
-                report = [client.check_in()]
+                sign_report, sign_points_earned = client.check_in()
+                report = [sign_report]
                 print(report[0])
             except ApiError as exc:
                 self.last_error = str(exc)
                 return False
 
             failures = []
-            received_reward = False
+            received_reward = sign_points_earned > 0
             if not self.skip_tasks:
                 time.sleep(random.uniform(2, 5))
                 try:
-                    tasks, failures, received_reward = client.daily_tasks()
+                    tasks, failures, task_reward = client.daily_tasks()
+                    received_reward |= task_reward
                     print(tasks)
                     report.append(tasks)
                 except ApiError as exc:
                     failures.append(str(exc))
             try:
-                report.append(f"可用积分 {client.balance()}")
+                after = client.balance()
+                before = client.initial_balance
+                if before is None:
+                    report.append(f"可用积分 {after}")
+                else:
+                    delta = after - before
+                    received_reward = delta > 0
+                    report.append(f"本次净增 {delta:+d} 积分，余额 {before} → {after}")
             except ApiError as exc:
                 report.append(f"积分查询不可用（{exc}）")
             print(report[-1])
