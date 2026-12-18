@@ -53,7 +53,7 @@ def signed():
 
 
 def daily(code):
-    return {"taskPeriod": "D", "status": 1, "taskCode": code}
+    return {"taskPeriod": "D", "status": 2, "taskCode": code}
 
 
 class SFTests(unittest.TestCase):
@@ -244,6 +244,82 @@ class SFTests(unittest.TestCase):
         self.assertIn("领取 8 积分", self.output.getvalue())
         self.assertIn("完成任务", self.notify.call_args.args[1])
         self.assertIn("领取积分", self.notify.call_args.args[1])
+
+    def test_shipping_waits_for_real_shipment_but_browsing_still_runs(self):
+        tasks = [
+            {**daily("intl"), "actionType": "0107", "title": "寄一单国际件"},
+            {**daily("monthly"), "actionType": "0106", "taskPeriod": "M"},
+            {**daily("other"), "title": "累计寄件"},
+            {**daily("view"), "title": "浏览寄件页", "actionType": "06"},
+        ]
+        self.assertEqual(
+            self.execute(
+                [
+                    login(),
+                    signed(),
+                    response({"taskTitleLevels": tasks}),
+                    response(),
+                    response([{"point": 1}]),
+                    response({"availablePoints": 114}),
+                ]
+            ),
+            0,
+        )
+        sent = self.requests_sent()
+        self.assertEqual(len(sent), 6)
+        self.assertEqual(json.loads(sent[3].body), {"taskCode": "view"})
+        self.assertIn("保留 3 项寄件任务", self.notify.call_args.args[1])
+
+    def test_claim_ready_shipping_rewards_including_monthly_without_finish(self):
+        ids = {"strategyId": 15, "taskId": "id", "taskCode": "ship"}
+        task = {**ids, "taskPeriod": "M", "status": "1", "actionType": "0106"}
+        tasks = [task, {**task, "status": 3}, {**task, "status": 2}]
+        self.assertEqual(
+            self.execute(
+                [
+                    login(),
+                    signed(),
+                    response({"taskTitleLevels": tasks}),
+                    response(),
+                    response({"availablePoints": 118}),
+                ]
+            ),
+            0,
+        )
+        sent = self.requests_sent()
+        self.assertEqual(len(sent), 5)
+        self.assertEqual(urlsplit(sent[3].url).path, sf.CLAIM)
+        self.assertEqual(
+            json.loads(sent[3].body),
+            {**ids, "channelType": "1", "deviceId": "mock-device"},
+        )
+        self.assertIn("另领取 1 项待领奖励", self.notify.call_args.args[1])
+        self.assertIn("保留 1 项寄件任务", self.notify.call_args.args[1])
+
+    def test_claim_failure_never_falls_back_to_finish(self):
+        task = {
+            **daily("ship"),
+            "actionType": "0107",
+            "status": 1,
+            "taskId": "id",
+            "strategyId": 2,
+        }
+        self.assertEqual(
+            self.execute(
+                [
+                    login(),
+                    signed(),
+                    response({"taskTitleLevels": [task]}),
+                    response(success=False),
+                    response({"availablePoints": 113}),
+                ]
+            ),
+            1,
+        )
+        self.assertNotIn(
+            sf.FINISH, [urlsplit(r.url).path for r in self.requests_sent()]
+        )
+        self.assertIn("领取待领积分", self.notify.call_args.args[1])
 
     def test_malformed_reward_does_not_count_as_success(self):
         for rewards in (None, {}, [{"point": True}], [{"point": -1}]):

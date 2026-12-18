@@ -10,6 +10,7 @@ env:
 - channel、device_id 分别取自积分页请求头 channel 和请求体 deviceId。
 - 可选 user_agent、account_name（显示名）和 skip_tasks（默认 false，仅签到和查积分时设为 true）。
 - 迁移上游 token.json 时取 sf 对象的内容，旧版 cookies、user_id 需换成 sign。请勿公开凭据。
+- 实际寄件由本人完成，脚本保留任务进度，待领取时自动领积分（包括月度累计寄件）。
 - 登录、签到或积分任务失败时返回非零退出码。积分余额仅供展示，查询失败不影响签到。
 
 移植自 https://github.com/Cat-zaizai/ZaiZaiCat-Checkin/tree/ee63c5d4e66f2dd53cf4907f8a62eb60d59a37dc/script/sf
@@ -60,6 +61,7 @@ TASKS = (
     POST + "~memberNonactivity~integralTaskStrategyService~queryPointTaskAndSignFromES"
 )
 FINISH = POST + "~memberEs~taskRecord~finishTask"
+CLAIM = POST + "~memberNonactivity~integralTaskStrategyService~fetchIntegral"
 REWARD = "/mcs-mimp/commonNoLoginPost/~memberNonactivity~integralTaskStrategyService~fetchTasksReward"
 BALANCE = POST + "~memberIntegral~userInfoService~personalInfoNew"
 SYS_CODE = "MCS-MIMP-CORE"
@@ -119,6 +121,18 @@ def extract_task_code(task: dict) -> str | int:
         match = re.search(r'"taskId"\s*:\s*"([^"]+)"', param)
         return match.group(1).strip() if match else ""
     return normalize_id(data.get("taskId")) if isinstance(data, dict) else ""
+
+
+def is_shipping_task(task: dict) -> bool:
+    action = str(task.get("actionType", ""))
+    if action in {"0106", "0107"}:
+        return True
+    title = str(task.get("title") or "")
+    if action in {"06", "07"} or title.startswith(("浏览", "查看", "点击")):
+        return False
+    return task.get("buttonContent") == "去寄件" or bool(
+        re.search(r"寄件|寄递|寄出|寄送|寄(一|\d+)单|寄国际件|下单寄", title)
+    )
 
 
 def number(value: object, field: str) -> int:
@@ -255,18 +269,45 @@ class SFClient:
         tasks = data.get("taskTitleLevels") if isinstance(data, dict) else None
         if not isinstance(tasks, list):
             raise ApiError("积分任务列表缺失或格式异常")
-        completed = points = skipped = 0
+        completed = points = skipped = pending_shipping = claimed = 0
         failures = []
+        pending = []
         for index, task in enumerate(tasks, 1):
             if not isinstance(task, dict) or not task.get("taskPeriod"):
                 failures.append(f"任务 {index} 格式异常")
                 continue
-            if task["taskPeriod"] != "D" or str(task.get("status")) == "3":
+            shipping = is_shipping_task(task)
+            status = str(task.get("status"))
+            if status == "3" or (task["taskPeriod"] != "D" and not shipping):
+                continue
+            # 积分页 1=待领取、2=去完成、3=已完成。先领取已有奖励，再做日常任务。
+            if status == "1":
+                ids = {
+                    key: normalize_id(task.get(key))
+                    for key in ("strategyId", "taskId", "taskCode")
+                }
+                if not all(ids.values()):
+                    failures.append(f"任务 {index} 缺少领取参数")
+                    continue
+                try:
+                    self.post("领取待领积分", CLAIM, {**body, **ids})
+                    claimed += 1
+                except ApiError as exc:
+                    failures.append(f"任务 {index} {exc}")
+                continue
+            if status != "2":
+                failures.append(f"任务 {index} 状态异常")
+                continue
+            if shipping:
+                pending_shipping += 1
                 continue
             code = extract_task_code(task)
             if not code:
                 skipped += 1
                 continue
+            pending.append((index, code))
+
+        for index, code in pending:
             time.sleep(random.uniform(10, 15))
             try:
                 self.post("完成任务", FINISH, {"taskCode": code})
@@ -280,6 +321,10 @@ class SFClient:
             except ApiError as exc:
                 failures.append(f"任务 {index} {exc}")
         report = f"完成 {completed} 项日常任务，领取 {points} 积分"
+        if claimed:
+            report += f"，另领取 {claimed} 项待领奖励"
+        if pending_shipping:
+            report += f"，保留 {pending_shipping} 项寄件任务，等待实际寄件"
         if skipped:
             report += f"，跳过 {skipped} 项无任务代码的任务"
         return report, failures
