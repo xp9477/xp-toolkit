@@ -62,6 +62,8 @@ class SFTests(unittest.TestCase):
             patch.object(requests.adapters.HTTPAdapter, "send")
         )
         self.notify = self.enterContext(patch.object(sf.notify, "send"))
+        self.now = self.enterContext(patch.object(sf, "datetime")).now.return_value
+        self.now.hour = 8
         self.sleep = self.enterContext(patch.object(sf.time, "sleep"))
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
 
@@ -72,6 +74,46 @@ class SFTests(unittest.TestCase):
 
     def requests_sent(self):
         return [call.args[0] for call in self.send.call_args_list]
+
+    def test_only_evening_suppresses_success_for_pending_shipping(self):
+        task = {**daily("intl"), "actionType": "0107"}
+        for hour in (22, 8):
+            self.now.hour = hour
+            self.assertEqual(
+                self.execute(
+                    [
+                        login(),
+                        signed(),
+                        response({"taskTitleLevels": [task]}),
+                        response({"availablePoints": 113}),
+                    ]
+                ),
+                0,
+            )
+            if hour == 22:
+                self.notify.assert_not_called()
+        self.notify.assert_called_once()
+
+    def test_evening_notifies_only_accounts_that_earned_points(self):
+        self.now.hour = 22
+        responses = []
+        for points in (0, 3):
+            responses.extend(
+                [
+                    login(),
+                    signed(),
+                    response({"taskTitleLevels": [daily("view")]}),
+                    response(),
+                    response([{"point": points}]),
+                    response({"availablePoints": 113 + points}),
+                ]
+            )
+        self.assertEqual(
+            self.execute(responses, [ACCOUNT, {**ACCOUNT, "name": "B"}]), 0
+        )
+        self.notify.assert_called_once()
+        self.assertIn("[B]", self.notify.call_args.args[1])
+        self.assertIn("领取 3 积分", self.notify.call_args.args[1])
 
     def test_sign_tasks_reward_and_balance(self):
         tasks = [
@@ -271,6 +313,7 @@ class SFTests(unittest.TestCase):
         self.assertIn("保留 3 项寄件任务", self.notify.call_args.args[1])
 
     def test_claim_ready_shipping_rewards_including_monthly_without_finish(self):
+        self.now.hour = 22
         ids = {"strategyId": 15, "taskId": "id", "taskCode": "ship"}
         task = {**ids, "taskPeriod": "M", "status": "1", "actionType": "0106"}
         tasks = [task, {**task, "status": 3}, {**task, "status": 2}]
@@ -296,7 +339,32 @@ class SFTests(unittest.TestCase):
         self.assertIn("另领取 1 项待领奖励", self.notify.call_args.args[1])
         self.assertIn("保留 1 项寄件任务", self.notify.call_args.args[1])
 
+    def test_evening_claim_with_explicit_zero_points_is_silent(self):
+        self.now.hour = 22
+        task = {
+            **daily("ship"),
+            "actionType": "0107",
+            "status": 1,
+            "taskId": "id",
+            "strategyId": 2,
+            "awardIntegral": 5,
+        }
+        self.assertEqual(
+            self.execute(
+                [
+                    login(),
+                    signed(),
+                    response({"taskTitleLevels": [task]}),
+                    response({"point": 0}),
+                    response({"availablePoints": 113}),
+                ]
+            ),
+            0,
+        )
+        self.notify.assert_not_called()
+
     def test_claim_failure_never_falls_back_to_finish(self):
+        self.now.hour = 22
         task = {
             **daily("ship"),
             "actionType": "0107",
