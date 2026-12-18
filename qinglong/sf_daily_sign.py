@@ -7,6 +7,8 @@ env:
 - sf_daily_sign 支持单个 JSON 对象、数组、含 accounts 的对象或每行一个 JSON。
   {"name":"大号","sign":"分享登录参数","channel":"weixin","device_id":"设备标识"}
 - sign 取自本人顺丰 App 的 /mcs-mimp/share/app/shareLogin 查询参数，支持原值或 URL 编码值。
+- 也可用本人顺丰积分网页 Cookie 中的 sessionId 值作为 session_id，与 sign 二选一。
+  会话可能过期，失效后需重新登录更新。不要填写完整 Cookie。
 - channel、device_id 分别取自积分页请求头 channel 和请求体 deviceId。
 - 可选 user_agent、account_name（显示名）和 skip_tasks（默认 false，仅签到和查积分时设为 true）。
 - 迁移上游 token.json 时取 sf 对象的内容，旧版 cookies、user_id 需换成 sign。请勿公开凭据。
@@ -146,7 +148,8 @@ def number(value: object, field: str) -> int:
 class SFClient:
     def __init__(self, account: dict, session: requests.Session):
         self.session = session
-        self.sign = unquote(account["sign"].strip())
+        self.sign = unquote((account.get("sign") or "").strip())
+        self.session_id = (account.get("session_id") or "").strip()
         self.channel = account["channel"].strip()
         self.device_id = account["device_id"].strip()
         self.ua = (account.get("user_agent") or "").strip()
@@ -174,6 +177,24 @@ class SFClient:
         return result.get("obj")
 
     def login(self) -> None:
+        if self.session_id:
+            self.session.cookies.set(
+                "sessionId",
+                self.session_id,
+                domain="mcs-mimp-web.sf-express.com",
+                path="/mcs-mimp/",
+                secure=True,
+            )
+            # 使用已登录的积分页会话，先确认会员身份再执行签到或领奖。
+            data = self.post("验证网页会话", BALANCE, {})
+            user_id = (
+                normalize_id(data.get("userId")) if isinstance(data, dict) else None
+            )
+            if not user_id:
+                raise ApiError("网页会话未返回用户标识，请更新 session_id")
+            self.user_id = quote(str(user_id), safe="")
+            return
+
         data = self.request(
             "分享登录",
             "GET",
@@ -345,8 +366,11 @@ class SFClient:
 
 class Script:
     def __init__(self, account: dict, *, evening: bool = False):
-        require_fields(account, "sign", "channel", "device_id")
-        for key in ("sign", "channel", "device_id", "user_agent"):
+        if bool(account.get("sign")) == bool(account.get("session_id")):
+            raise ValueError("sign 和 session_id 必须且只能填写一个")
+        credential = "session_id" if account.get("session_id") else "sign"
+        require_fields(account, credential, "channel", "device_id")
+        for key in (credential, "channel", "device_id", "user_agent"):
             value = account.get(key)
             if key == "user_agent" and value in (None, ""):
                 continue
@@ -356,6 +380,10 @@ class Script:
                 or not value.isprintable()
             ):
                 raise ValueError(f"{key} 必须是非空单行字符串")
+        if credential == "session_id" and not re.fullmatch(
+            r"[A-Za-z0-9._-]{16,128}", account[credential].strip()
+        ):
+            raise ValueError("session_id 格式无效，请仅填写 sessionId 的值")
         self.account = account
         self.evening = evening
         self.name = (

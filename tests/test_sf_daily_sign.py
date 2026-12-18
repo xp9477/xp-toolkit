@@ -28,6 +28,13 @@ ACCOUNT = {
     "channel": "weixin",
     "device_id": "mock-device",
 }
+WEB_ACCOUNT = {
+    "name": "网页",
+    "channel": "weixin",
+    "device_id": "test-device",
+    "session_id": "mock-private-session-id",
+    "skip_tasks": True,
+}
 
 
 def response(obj=None, *, success=True, status=200, cookie=False):
@@ -218,9 +225,56 @@ class SFTests(unittest.TestCase):
             {"device_id": None},
             {"channel": "a\nb"},
             {"skip_tasks": "maybe"},
+            {"session_id": "mock-private-session-id"},
+            {"sign": None, "session_id": "sessionId=mock-private-session-id; a=b"},
+            {"sign": None, "session_id": "mock-private-session-id\nX-Test: value"},
         ):
             self.assertNotEqual(self.execute([], {**ACCOUNT, **changes}), 0)
         self.send.assert_not_called()
+
+    def test_web_session_validates_identity_and_does_not_leak_to_app_account(self):
+        self.assertEqual(
+            self.execute(
+                [
+                    response({"userId": "member-2"}),
+                    signed(),
+                    response({"availablePoints": 50}),
+                    login(),
+                    signed(),
+                    response({"availablePoints": 10}),
+                ],
+                [WEB_ACCOUNT, {**ACCOUNT, "skip_tasks": True}],
+            ),
+            0,
+        )
+        sent = self.requests_sent()
+        self.assertEqual(
+            [urlsplit(r.url).path for r in sent],
+            [sf.BALANCE, sf.SIGN, sf.BALANCE, sf.LOGIN, sf.SIGN, sf.BALANCE],
+        )
+        for req in sent[:3]:
+            self.assertEqual(req.headers["Cookie"], "sessionId=mock-private-session-id")
+            self.assertTrue(req.url.startswith(sf.ORIGIN + "/mcs-mimp/"))
+        self.assertIn("userId=member-2", sent[1].headers["referer"])
+        self.assertNotIn("Cookie", sent[3].headers)
+        self.assertNotIn(
+            WEB_ACCOUNT["session_id"],
+            self.output.getvalue() + str(self.notify.call_args_list),
+        )
+
+    def test_expired_web_session_stops_before_sign_and_hides_credentials(self):
+        for error in (
+            response(success=False),
+            response({}),
+            requests.Timeout(WEB_ACCOUNT["session_id"]),
+        ):
+            self.send.reset_mock()
+            self.assertEqual(self.execute([error], WEB_ACCOUNT), 1)
+            self.assertEqual(self.send.call_count, 1)
+        self.assertNotIn(
+            WEB_ACCOUNT["session_id"],
+            self.output.getvalue() + str(self.notify.call_args_list),
+        )
 
     def test_failure_does_not_expose_secrets_or_continue_after_login(self):
         invalid_json = response()
