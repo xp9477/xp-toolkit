@@ -8,6 +8,7 @@ env:
 """
 
 import re
+import secrets
 import time
 
 import notify
@@ -17,6 +18,38 @@ from common import require_fields, run_account_scripts
 DJI_ORIGIN = "https://bbs.dji.com"
 POETRY_ORIGIN = "https://v1.jinrishici.com"
 REQUEST_TIMEOUT = (10, 30)
+DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/95.0.4638.69 Safari/537.36"
+WAF_COOKIE_NAME = "acw_sc__v2"
+WAF_TOKEN_PREFIX = "1234cf0d46"
+# 2026-12 大疆社区阿里云 WAF 挑战使用的固定置换表（输出位 -> arg1 下标）。
+# 挑战页 arg1 的前 40 个十六进制字符重排后拼接 10 位随机十六进制即可通过，
+# 不执行远端混淆脚本。
+WAF_NIBBLE_ORDER = (
+    7, 34, 35, 21, 0, 16, 4, 26, 11, 30, 15, 3, 32, 38, 31, 39,
+    5, 10, 14, 13, 2, 12, 8, 17, 18, 22, 9, 23, 33, 24, 36, 25,
+    20, 6, 28, 27, 1, 37, 19, 29,
+)
+
+
+def _is_acw_challenge(text: str) -> bool:
+    return (
+        isinstance(text, str)
+        and "var arg1='" in text
+        and WAF_COOKIE_NAME in text
+    )
+
+
+def acw_sc_v2_cookie(text: str) -> str:
+    """根据大疆社区阿里云 WAF 挑战页计算 acw_sc__v2 cookie。"""
+    match = re.search(r"var arg1='([0-9A-Fa-f]+)'", text)
+    if not match:
+        raise ValueError("缺少 arg1")
+    arg1 = match.group(1).lower()
+    if len(arg1) != 50:
+        raise ValueError("arg1 长度异常")
+    scrambled = "".join(arg1[index] for index in WAF_NIBBLE_ORDER)
+    nonce = "".join(secrets.choice("0123456789abcdef") for _ in range(10))
+    return f"{WAF_TOKEN_PREFIX}-{scrambled}{nonce}"
 
 
 class Script:
@@ -29,14 +62,69 @@ class Script:
         self.csrf_token = str(account.get("csrf_token") or "").strip()
         require_fields(account, "cookie")
         self.session = requests.Session()
+        self.session.headers.update(
+            {
+                "User-Agent": DEFAULT_USER_AGENT,
+                "Referer": f"{DJI_ORIGIN}/",
+            }
+        )
+        self._load_cookies(self.cookie)
+
+    def _load_cookies(self, cookie: str) -> None:
+        for part in cookie.split(";"):
+            if "=" not in part:
+                continue
+            name, value = part.split("=", 1)
+            name = name.strip()
+            if name:
+                self.session.cookies.set(
+                    name, value.strip(), domain=".bbs.dji.com", path="/"
+                )
+
+    def _cookie_value(self, name: str) -> str:
+        for domain in (".bbs.dji.com", "bbs.dji.com", None):
+            try:
+                value = self.session.cookies.get(name, domain=domain)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(value, str) and value:
+                return value
+        return ""
+
+    def _csrf_token(self) -> str:
+        if self.csrf_token:
+            return self.csrf_token
+        token = self._cookie_value("csrf_token_v2")
+        if token:
+            return token
+        try:
+            self._request("GET", f"{DJI_ORIGIN}/api/v2/csrf-token")
+        except (requests.RequestException, RuntimeError, ValueError):
+            return ""
+        token = self._cookie_value("csrf_token_v2")
+        self.csrf_token = token
+        return token
 
     def _request(self, method: str, url: str, **kwargs):
-        response = self.session.request(
-            method,
-            url,
-            timeout=REQUEST_TIMEOUT,
-            **kwargs,
-        )
+        response = self.session.request(method, url, timeout=REQUEST_TIMEOUT, **kwargs)
+        if _is_acw_challenge(getattr(response, "text", "")):
+            try:
+                token = acw_sc_v2_cookie(response.text)
+            except ValueError as exc:
+                raise RuntimeError(f"阿里云 WAF 校验解析失败: {exc}") from exc
+            self.session.cookies.set(
+                WAF_COOKIE_NAME, token, domain=".bbs.dji.com", path="/"
+            )
+            print("已通过阿里云 WAF 校验")
+            response = self.session.request(
+                method, url, timeout=REQUEST_TIMEOUT, **kwargs
+            )
+            if _is_acw_challenge(getattr(response, "text", "")):
+                raise RuntimeError("阿里云 WAF 校验未通过")
+        if getattr(response, "status_code", None) == 401:
+            raise RuntimeError(
+                "大疆社区登录状态已失效（401），请重新登录后更新 dji_bbs 的 cookie"
+            )
         response.raise_for_status()
         return response
 
@@ -179,9 +267,8 @@ class Script:
         print(f"开始执行脚本 - {user_info}")
 
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/95.0.4638.69 Safari/537.36",
+            "User-Agent": DEFAULT_USER_AGENT,
             "Referer": "https://bbs.dji.com/",
-            "Cookie": self.cookie,
         }
 
         # 首页之前先查询签到状态
@@ -201,8 +288,10 @@ class Script:
             "Origin": "https://bbs.dji.com",
             "Referer": "https://bbs.dji.com/",
             "User-Agent": headers["User-Agent"],
-            "Cookie": self.cookie,
         }
+        csrf_token = self._csrf_token()
+        if csrf_token:
+            headers2["X-CSRF-Token"] = csrf_token
         r2 = self._request(
             "POST",
             f"{DJI_ORIGIN}/api/v2/home/paulsigns/sign?device=desktop",
@@ -279,11 +368,9 @@ class Script:
             "origin": "https://bbs.dji.com",
             "referer": "https://bbs.dji.com/pro/detail?mod=viewthread&tid=341362",
             "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
-            # 必须携带登录 Cookie，否则接口会返回 401 未授权
-            "Cookie": self.cookie,
         }
-        if self.csrf_token:
-            reply_headers["x-csrf-token"] = self.csrf_token
+        if csrf_token:
+            reply_headers["x-csrf-token"] = csrf_token
         # session的cookie是自动的，不用headers/cookie
         for i in range(5):
             # 获取古诗词文案并作为 message

@@ -25,6 +25,7 @@ class DjiTests(unittest.TestCase):
     def setUp(self):
         self.script = dji_bbs.Script({"username": "tester", "cookie": "secret=1"})
         self.script.session = MagicMock()
+        self.script.session.cookies.get.return_value = "csrf-token"
 
     def test_requests_have_a_timeout_and_check_http_status(self):
         reply = response()
@@ -36,6 +37,81 @@ class DjiTests(unittest.TestCase):
             "GET", "https://bbs.dji.com/", timeout=(10, 30)
         )
         reply.raise_for_status.assert_called_once_with()
+
+    def test_cookie_string_is_loaded_into_cookie_jar(self):
+        script = dji_bbs.Script(
+            {"username": "tester", "cookie": "first=1; second=x=y; malformed"}
+        )
+
+        self.assertEqual(script.session.cookies.get("first", domain=".bbs.dji.com"), "1")
+        self.assertEqual(
+            script.session.cookies.get("second", domain=".bbs.dji.com"), "x=y"
+        )
+        self.assertIsNone(script.session.cookies.get("malformed"))
+
+    def test_acw_sc_v2_cookie_matches_waf_challenge(self):
+        challenge = (
+            "<textarea id=\"renderData\">"
+            "{\"l1\":\"var arg1='5c077cbebb7844ae4bc0234fa8855356d0d5ea109233092ea7';\"}"
+            "</textarea><script>document.cookie='acw_sc__v2'</script>"
+        )
+
+        token = dji_bbs.acw_sc_v2_cookie(challenge)
+
+        self.assertEqual(len(token), 61)
+        self.assertTrue(
+            token.startswith("1234cf0d46-ed53547885e7d160c7a404bbc4bf0ae82b55ca03")
+        )
+
+    def test_waf_challenge_is_solved_and_request_retried(self):
+        challenge = response(
+            text=(
+                "var arg1='5c077cbebb7844ae4bc0234fa8855356d0d5ea109233092ea7';"
+                " acw_sc__v2"
+            )
+        )
+        real = response(text="已登录")
+        self.script.session.request.side_effect = [challenge, real]
+
+        result = self.script._request("GET", "https://bbs.dji.com/")
+
+        self.assertIs(result, real)
+        self.assertEqual(self.script.session.request.call_count, 2)
+        cookie_args = self.script.session.cookies.set.call_args
+        self.assertEqual(cookie_args.args[0], "acw_sc__v2")
+        self.assertTrue(
+            cookie_args.args[1].startswith(
+                "1234cf0d46-ed53547885e7d160c7a404bbc4bf0ae82b55ca03"
+            )
+        )
+        self.assertEqual(
+            cookie_args.kwargs, {"domain": ".bbs.dji.com", "path": "/"}
+        )
+        real.raise_for_status.assert_called_once_with()
+
+    def test_waf_challenge_still_present_is_a_failure(self):
+        challenge = response(text="var arg1='5c077cbebb7844ae4bc0234fa8855356d0d5ea109233092ea7'; acw_sc__v2")
+        self.script.session.request.side_effect = [challenge, challenge]
+
+        with self.assertRaisesRegex(RuntimeError, "WAF"):
+            self.script._request("GET", "https://bbs.dji.com/")
+
+    def test_401_reports_expired_login(self):
+        reply = response()
+        reply.status_code = 401
+        self.script.session.request.return_value = reply
+
+        with self.assertRaisesRegex(RuntimeError, "登录状态已失效"):
+            self.script._request(
+                "GET", "https://bbs.dji.com/api/v2/home/paulsigns/user?device=desktop"
+            )
+        reply.raise_for_status.assert_not_called()
+
+    def test_csrf_token_prefers_explicit_then_cookie(self):
+        self.script.csrf_token = ""
+        self.assertEqual(self.script._csrf_token(), "csrf-token")
+        self.script.csrf_token = "explicit"
+        self.assertEqual(self.script._csrf_token(), "explicit")
 
     def test_sign_success_accepts_common_and_already_signed_shapes(self):
         self.assertTrue(self.script._confirmed_success({"success": True}))
