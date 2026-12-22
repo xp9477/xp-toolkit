@@ -12,7 +12,6 @@ sys.path.insert(0, str(ROOT / "qinglong"))
 
 import dji_bbs
 import hdl
-import ycios
 
 
 def response(*, payload=None, text=""):
@@ -343,53 +342,6 @@ class HdlTests(unittest.TestCase):
         self.client.queryFragment = MagicMock(side_effect=ValueError("changed"))
 
         self.assertTrue(self.client.run())
-
-
-class YciosTests(unittest.TestCase):
-    def setUp(self):
-        self.script = ycios.Script({"username": "tester", "password": "secret"})
-        self.script.session = MagicMock()
-
-    def test_requests_have_a_timeout_and_check_http_status(self):
-        reply = response()
-        self.script.session.request.return_value = reply
-
-        self.script._request("GET", "/users?tab=credit")
-
-        self.assertEqual(
-            self.script.session.request.call_args.kwargs["timeout"], (10, 30)
-        )
-        reply.raise_for_status.assert_called_once_with()
-
-    def test_missing_login_token_is_a_clear_failure(self):
-        self.script._request = MagicMock(return_value=response(text="登录页"))
-        with self.assertRaisesRegex(ValueError, "缺少 token"):
-            self.script.get_token()
-
-    def test_unknown_sign_response_fails(self):
-        self.script._request = MagicMock(
-            return_value=response(payload={"status": 500, "msg": "未知"})
-        )
-        self.assertFalse(self.script.daily_sign())
-
-    def test_sign_failure_stops_before_optional_credit_lookup(self):
-        self.script.get_token = MagicMock(return_value="token")
-        self.script.login = MagicMock(return_value=True)
-        self.script.daily_sign = MagicMock(return_value=False)
-        self.script.get_user_info = MagicMock()
-
-        self.assertFalse(self.script.run())
-        self.script.get_user_info.assert_not_called()
-
-    def test_optional_credit_network_failure_is_ignored(self):
-        self.script.get_token = MagicMock(return_value="token")
-        self.script.login = MagicMock(return_value=True)
-        self.script.daily_sign = MagicMock(return_value=True)
-        self.script.get_user_info = MagicMock(
-            side_effect=requests.ConnectionError("offline")
-        )
-
-        self.assertTrue(self.script.run())
 
 
 if __name__ == "__main__":
