@@ -233,5 +233,3 @@ python3 proxy/capture/addon.py decrypt \
   }
 }
 ```
-
-提取后的 Cookie 可便捷填入青龙面板的 `yanxuan_daily_sign` 环境变量中。

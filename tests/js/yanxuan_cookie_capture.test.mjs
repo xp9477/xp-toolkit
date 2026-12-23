@@ -321,7 +321,7 @@ test("Notification text matches requirement and does not leak secrets, clipboard
 
   assert.equal(
     notification.content,
-    "点击本通知复制所需配置，然后到青龙新增 yanxuan_daily_sign 环境变量"
+    "点击会将会话凭据复制到剪贴板，请勿分享"
   );
 
   // Title, subtitle, content must NEVER leak the secret cookies
