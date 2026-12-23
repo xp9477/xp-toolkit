@@ -108,7 +108,6 @@ def main():
 
     if ap_list_num != config["expected_count"]:
         print(f"AP数量不正确: {ap_list_num}")
-        notify.send("Tplink AP", f"AP异常, 在线数量: {ap_list_num}, 请检查")
         raise RuntimeError(f"AP数量不正确: {ap_list_num}")
 
     print(f"AP数量正常: {ap_list_num}")

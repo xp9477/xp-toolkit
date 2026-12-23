@@ -71,8 +71,6 @@ class SFTests(unittest.TestCase):
             patch.object(requests.adapters.HTTPAdapter, "send")
         )
         self.notify = self.enterContext(patch.object(sf.notify, "send"))
-        self.now = self.enterContext(patch.object(sf, "datetime")).now.return_value
-        self.now.hour = 8
         self.channels = sf.TASK_CHANNELS
         self.enterContext(patch.object(sf, "TASK_CHANNELS", ("1",)))
         self.sleep = self.enterContext(patch.object(sf.time, "sleep"))
@@ -87,7 +85,6 @@ class SFTests(unittest.TestCase):
         return [call.args[0] for call in self.send.call_args_list]
 
     def test_pending_sign_reward_distinguishes_points_from_physical_goods(self):
-        self.now.hour = 22
         packages = [
             {"productType": "SFM", "detailValue": "1234567"},
             {
@@ -113,7 +110,8 @@ class SFTests(unittest.TestCase):
             [sf.LOGIN, sf.BALANCE, sf.SIGN, sf.SIGN_REWARD, sf.TASKS, sf.BALANCE],
         )
         self.assertEqual(json.loads(self.requests_sent()[3].body), {})
-        message = self.notify.call_args.args[1]
+        self.notify.assert_not_called()
+        message = self.output.getvalue()
         self.assertIn("已补领签到奖励", message)
         self.assertIn("签到积分 +4", message)
         self.assertIn("本次净增 +4", message)
@@ -178,7 +176,7 @@ class SFTests(unittest.TestCase):
         self.assertEqual(bodies[4]["channelType"], "3")
         self.assertEqual(bodies[5], {"taskCode": "browse"})
         self.assertEqual(bodies[6], {"channelType": "2", "deviceId": "mock-device"})
-        self.assertIn("完成 1 项周任务", self.notify.call_args.args[1])
+        self.assertIn("完成 1 项周任务", self.output.getvalue())
 
     def test_partial_channel_failure_still_processes_other_channels(self):
         with patch.object(sf, "TASK_CHANNELS", ("1", "2")):
@@ -244,11 +242,10 @@ class SFTests(unittest.TestCase):
             ],
             ["streak", "ship"],
         )
-        self.assertIn("寄件积分 +5", self.notify.call_args.args[1])
-        self.assertIn("本次净增 +8", self.notify.call_args.args[1])
+        self.assertIn("寄件积分 +5", self.output.getvalue())
+        self.assertIn("本次净增 +8", self.output.getvalue())
 
-    def test_evening_uses_net_change_even_if_reward_has_no_amount(self):
-        self.now.hour = 22
+    def test_logs_net_change_without_notifying(self):
         for before, after in [(0, 0), (12, 11), (0, 3)]:
             self.assertEqual(
                 self.execute(
@@ -261,11 +258,10 @@ class SFTests(unittest.TestCase):
                 ),
                 0,
             )
-        self.notify.assert_called_once()
-        self.assertIn("余额 0 → 3", self.notify.call_args.args[1])
+        self.notify.assert_not_called()
+        self.assertIn("余额 0 → 3", self.output.getvalue())
 
-    def test_evening_uses_confirmed_award_if_balance_unavailable(self):
-        self.now.hour = 22
+    def test_logs_confirmed_award_if_balance_unavailable(self):
         package = {"productType": "SFP", "detailValue": "2"}
         for state in (1, 0):
             self.assertEqual(
@@ -284,30 +280,32 @@ class SFTests(unittest.TestCase):
                 ),
                 0,
             )
-        self.notify.assert_called_once()
-        self.assertIn("签到积分 +2", self.notify.call_args.args[1])
+        self.notify.assert_not_called()
+        self.assertIn("签到积分 +2", self.output.getvalue())
 
-    def test_only_evening_suppresses_success_for_pending_shipping(self):
-        task = {**daily("intl"), "actionType": "0107"}
-        for hour in (22, 8):
-            self.now.hour = hour
-            self.assertEqual(
-                self.execute(
-                    [
-                        *login(),
-                        signed(),
-                        response({"taskTitleLevels": [task]}),
-                        response({"availablePoints": 113}),
-                    ]
-                ),
-                0,
-            )
-            if hour == 22:
-                self.notify.assert_not_called()
+    def test_multiple_failures_send_one_message_with_each_reason(self):
+        accounts = [{**ACCOUNT, "name": "A"}, {**ACCOUNT, "name": "B"}]
+        self.assertEqual(
+            self.execute(
+                [
+                    *login(),
+                    response({}),
+                    *login(),
+                    signed(),
+                    response({}),
+                    response({"availablePoints": 113}),
+                ],
+                accounts,
+            ),
+            1,
+        )
         self.notify.assert_called_once()
+        body = self.notify.call_args.args[1]
+        self.assertIn("[A] 签到状态缺失", body)
+        self.assertIn("[B] 渠道 1", body)
+        self.assertNotIn("private", body)
 
-    def test_evening_notifies_only_accounts_that_earned_points(self):
-        self.now.hour = 22
+    def test_multiple_successes_are_silent_even_when_points_earned(self):
         responses = []
         for points in (0, 3):
             responses.extend(
@@ -323,9 +321,9 @@ class SFTests(unittest.TestCase):
         self.assertEqual(
             self.execute(responses, [ACCOUNT, {**ACCOUNT, "name": "B"}]), 0
         )
-        self.notify.assert_called_once()
-        self.assertIn("[B]", self.notify.call_args.args[1])
-        self.assertIn("领取 3 积分", self.notify.call_args.args[1])
+        self.notify.assert_not_called()
+        self.assertIn("[B]", self.output.getvalue())
+        self.assertIn("领取 3 积分", self.output.getvalue())
 
     def test_sign_tasks_reward_and_balance(self):
         tasks = [
@@ -397,7 +395,8 @@ class SFTests(unittest.TestCase):
         self.assertEqual(sent[3].body, sent[5].body)
         self.assertEqual(json.loads(sent[4].body), {"taskCode": "new"})
         self.assertEqual(sent[6].headers["channel"], "appqiandao")
-        message = self.notify.call_args.args[1]
+        self.notify.assert_not_called()
+        message = self.output.getvalue()
         for field in (
             "测试",
             "连续 5 天",
@@ -578,10 +577,9 @@ class SFTests(unittest.TestCase):
         sent = self.requests_sent()
         self.assertEqual(len(sent), 7)
         self.assertEqual(json.loads(sent[4].body), {"taskCode": "view"})
-        self.assertIn("保留 3 项寄件任务", self.notify.call_args.args[1])
+        self.assertIn("保留 3 项寄件任务", self.output.getvalue())
 
     def test_claim_ready_shipping_rewards_including_monthly_without_finish(self):
-        self.now.hour = 22
         ids = {"strategyId": 15, "taskId": "id", "taskCode": "ship"}
         task = {**ids, "taskPeriod": "M", "status": "1", "actionType": "0106"}
         tasks = [
@@ -608,11 +606,10 @@ class SFTests(unittest.TestCase):
             json.loads(sent[4].body),
             {**ids, "channelType": "1", "deviceId": "mock-device"},
         )
-        self.assertIn("另领取 1 项待领奖励", self.notify.call_args.args[1])
-        self.assertIn("保留 1 项寄件任务", self.notify.call_args.args[1])
+        self.assertIn("另领取 1 项待领奖励", self.output.getvalue())
+        self.assertIn("保留 1 项寄件任务", self.output.getvalue())
 
-    def test_evening_claim_with_explicit_zero_points_is_silent(self):
-        self.now.hour = 22
+    def test_claim_with_explicit_zero_points_is_silent(self):
         task = {
             **daily("ship"),
             "actionType": "0107",
@@ -636,7 +633,6 @@ class SFTests(unittest.TestCase):
         self.notify.assert_not_called()
 
     def test_claim_failure_never_falls_back_to_finish(self):
-        self.now.hour = 22
         task = {
             **daily("ship"),
             "actionType": "0107",
@@ -685,8 +681,8 @@ class SFTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.send.call_count, 4)
         self.sleep.assert_not_called()
-        self.assertIn("今日已签到", self.notify.call_args.args[1])
-        self.assertIn("积分查询不可用", self.notify.call_args.args[1])
+        self.assertIn("今日已签到", self.output.getvalue())
+        self.assertIn("积分查询不可用", self.output.getvalue())
 
     def test_accounts_have_separate_cookies_and_partial_failure_is_nonzero(self):
         accounts = {
@@ -708,4 +704,6 @@ class SFTests(unittest.TestCase):
         self.sleep.assert_called_once()
         self.assertTrue(3 <= self.sleep.call_args.args[0] <= 8)
         self.assertIn("1/2 个成功", self.output.getvalue())
-        self.assertIn("B", self.notify.call_args.args[1])
+        self.notify.assert_called_once()
+        self.assertIn("[B]", self.notify.call_args.args[1])
+        self.assertNotIn("[测试]", self.notify.call_args.args[1])

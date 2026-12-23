@@ -41,7 +41,7 @@ if str(CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(CURRENT_DIR))
 
 import notify
-from common import require_fields, run_account_scripts, safe_notify
+from common import require_fields, run_account_scripts
 
 GATEWAY_ORIGIN = "https://common-platform-h5-gateway.bydauto.com"
 API_BASE = f"{GATEWAY_ORIGIN}/platform-h5"
@@ -435,7 +435,6 @@ class Script:
                 parts.append(f"今日积分 +{reward}")
             message = "，".join(parts)
             print(message)
-            self._notify_success(message)
             return True
 
         print(f"今日({today})尚未签到，提交签到...")
@@ -463,15 +462,7 @@ class Script:
             if duration_text:
                 message += f"，{duration_text}"
         print(message)
-        self._notify_success(message)
         return True
-
-    def _notify_success(self, message: str) -> None:
-        safe_notify(
-            notify,
-            "比亚迪每日签到",
-            f"账号 [{self.display_name}] {message}",
-        )
 
 
 def main() -> int:

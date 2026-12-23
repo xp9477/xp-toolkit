@@ -38,7 +38,6 @@ from common import (
     parse_bool,
     require_fields,
     run_account_scripts,
-    safe_notify,
 )
 
 GW_ORIGIN = "https://gw.api.ddxq.mobi"
@@ -447,8 +446,6 @@ class Script:
             self.last_error = self.last_error or "部分任务未确认完成"
             return False
 
-        summary = "；".join(self._done) or "无任务执行"
-        safe_notify(notify, "叮咚买菜每日任务", f"账号 [{self.display_name}] {summary}")
         return True
 
     def _points(self, label: str) -> int | None:

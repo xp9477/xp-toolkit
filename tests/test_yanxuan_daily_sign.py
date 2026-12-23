@@ -227,7 +227,7 @@ class YanxuanDailySignUnitTests(unittest.TestCase):
         updates = yx._extract_set_cookie_updates(third_party_resp)
         self.assertEqual(updates, {})
 
-    @patch("yanxuan_daily_sign.safe_notify")
+    @patch("yanxuan_daily_sign.notify.send")
     def test_full_sign_success_with_point_increase(self, mock_notify):
         acc = {"cookie": "yx_csrf=mock_c; yx_sid=mock_s"}
         script = yx.Script(acc)
@@ -268,10 +268,7 @@ class YanxuanDailySignUnitTests(unittest.TestCase):
 
         self.assertTrue(result)
         self.assertIn("签到成功：积分 +10，当前积分 110", out.getvalue())
-        mock_notify.assert_called_once()
-        notify_content = mock_notify.call_args[0][2]
-        self.assertIn("积分 +10", notify_content)
-        self.assertIn("110", notify_content)
+        mock_notify.assert_not_called()
 
     def test_points_increased_but_sign_success_false_fails(self):
         # 反例：签到接口返回失败，但复核积分变大，必须拒绝标记成功
@@ -355,8 +352,8 @@ class YanxuanDailySignUnitTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertIn("业务码: 500", script.last_error)
 
-    @patch("yanxuan_daily_sign.safe_notify")
-    def test_already_signed_with_1009_succeeds_and_notifies_already_signed(
+    @patch("yanxuan_daily_sign.notify.send")
+    def test_already_signed_with_1009_is_silent(
         self, mock_notify
     ):
         acc = {"cookie": "yx_csrf=mock_c; yx_sid=mock_s"}
@@ -397,10 +394,7 @@ class YanxuanDailySignUnitTests(unittest.TestCase):
 
         self.assertTrue(result)
         self.assertIn("今日已签到", out.getvalue())
-        mock_notify.assert_called_once()
-        notify_content = mock_notify.call_args[0][2]
-        self.assertIn("今日已签到", notify_content)
-        self.assertNotIn("签到成功", notify_content)
+        mock_notify.assert_not_called()
 
     def test_sign_business_failure_returns_false_and_no_individual_notify(self):
         # 业务失败时 Script.run() 自身不发通知（统一由 common 汇总通知），且脱敏业务码
@@ -436,7 +430,7 @@ class YanxuanDailySignUnitTests(unittest.TestCase):
             side_effect=[init_resp, index1_resp, sign_resp, index2_resp]
         )
 
-        with patch("yanxuan_daily_sign.safe_notify") as mock_notify:
+        with patch("yanxuan_daily_sign.notify.send") as mock_notify:
             out = io.StringIO()
             with redirect_stdout(out):
                 result = script.run()

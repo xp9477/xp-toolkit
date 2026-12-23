@@ -19,7 +19,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -88,23 +87,6 @@ def find_local_pixcake_tokens() -> list[dict[str, Any]]:
                 continue
 
     return accounts
-
-
-def notify_mac_banner(title: str, message: str) -> None:
-    """在 macOS 桌面触发横幅通知。"""
-    if sys.platform == "darwin":
-        try:
-            safe_msg = message.replace('"', '\\"')
-            safe_title = title.replace('"', '\\"')
-            cmd = f'display notification "{safe_msg}" with title "{safe_title}"'
-            subprocess.run(
-                ["osascript", "-e", cmd],
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
-        except Exception:
-            pass
 
 
 class PixCakeSignClient:
@@ -197,7 +179,6 @@ class Script:
                 f"当前可用积分: {left_points} (累计获得: {total_points})"
             )
             print(msg)
-            notify_mac_banner("像素蛋糕签到", f"今日已签到，连续 {current_progress} 天，当前积分 {left_points}")
             return True
 
         print(f"检测到今日尚未签到（当前已连续签到 {current_progress} 天），正在提交签到...")
@@ -223,8 +204,6 @@ class Script:
             f"预计可用积分: {estimated_points}"
         )
         print(success_msg)
-        notify.send("像素蛋糕每日签到", success_msg)
-        notify_mac_banner("像素蛋糕签到成功", f"获得 +{reward_points} 积分，连续签到 {new_progress} 天！")
         return True
 
 

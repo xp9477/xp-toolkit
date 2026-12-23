@@ -31,7 +31,6 @@ import notify
 from common import (
     require_fields,
     run_account_scripts,
-    safe_notify,
 )
 
 ORIGIN = "https://act.you.163.com"
@@ -391,7 +390,7 @@ class Script:
         except Exception:
             print(f"账号 [{self.display_name}] 复核签到状态网络或解析异常")
 
-        # 5. 结果校验与通知判断
+        # 5. 结果校验
         # 规则 1: 全新签到成功，必须同时满足 sign_success 为 True 且积分确认增加
         if (
             sign_success
@@ -402,7 +401,6 @@ class Script:
             diff = after_points - before_points
             msg = f"签到成功：积分 +{diff}，当前积分 {after_points}"
             print(f"账号 [{self.display_name}] {msg}")
-            safe_notify(notify, "网易严选每日签到", f"账号 [{self.display_name}] {msg}")
             return True
 
         # 规则 2: 服务端判定已签到，必须有明确业务码 1009 且后验签到状态确认 (after_status == 1)
@@ -410,7 +408,6 @@ class Script:
             cur_p = f"，当前积分 {after_points}" if after_points is not None else ""
             msg = f"今日已签到{cur_p}"
             print(f"账号 [{self.display_name}] {msg}")
-            safe_notify(notify, "网易严选每日签到", f"账号 [{self.display_name}] {msg}")
             return True
 
         # 规则 3: 业务明确报错（失败不单独发通知，由 common 统一汇总通知）

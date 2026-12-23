@@ -226,9 +226,7 @@ def send(title: str, content: str, group: str | None = None) -> bool:
 
     try:
         if not group:
-            if "kimi" in title.lower() or "a股" in title.lower():
-                group = "ashare-kimi3"
-            elif " " in title.strip():
+            if " " in title.strip():
                 group = title.strip().split()[0]
             else:
                 group = "xp-toolkit"

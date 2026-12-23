@@ -60,6 +60,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -364,16 +365,28 @@ def fetch_upstream_content(
         "User-Agent": "xp-toolkit-upstream-monitor/1.0",
         "Accept": "text/plain, application/javascript, */*",
     }
-    resp = req.get(
-        url,
-        headers=headers,
-        timeout=REQUEST_TIMEOUT,
-        allow_redirects=False,
-        stream=True,
-    )
-    if resp.status_code != 200:
-        raise RuntimeError(f"获取上游文件失败 (HTTP {resp.status_code}): {url}")
+    # 仅重试只读下载。比对、保存和推送均在重试范围之外。
+    for attempt in range(3):
+        try:
+            with req.get(
+                url,
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+                allow_redirects=False,
+                stream=True,
+            ) as resp:
+                if resp.status_code != 200:
+                    raise RuntimeError(f"获取上游文件失败 (HTTP {resp.status_code}): {url}")
+                return _read_snapshot(resp)
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt == 2:
+                raise
+            delay = 2 ** (attempt + 1)
+            print(f"上游下载连接中断或超时，{delay} 秒后重试")
+            time.sleep(delay)
 
+
+def _read_snapshot(resp: requests.Response) -> tuple[bytes, str]:
     chunks: list[bytes] = []
     total_bytes = 0
     for chunk in resp.iter_content(chunk_size=65536):
@@ -1017,7 +1030,7 @@ def run_monitor(state_path: Path | None = None, notifier: Any = notify) -> bool:
 
     session = requests.Session()
     success_count = 0
-    all_ok = True
+    failures = []
 
     try:
         for src in sources:
@@ -1030,17 +1043,19 @@ def run_monitor(state_path: Path | None = None, notifier: Any = notify) -> bool:
                 )
                 save_state(path, state)
                 if result.status == "CHANGED_NOTIFY_FAILED":
-                    all_ok = False
+                    failures.append(f"[{src.name}] 更新提醒发送失败")
                 else:
                     success_count += 1
             except Exception as exc:
-                all_ok = False
+                failures.append(f"[{src.name}] {type(exc).__name__}")
                 print(f"[异常] 检查源 [{src.name}] 失败: {exc}")
     finally:
         session.close()
 
     print(f"=== 上游监控检查完成: {success_count}/{len(sources)} 成功处理 ===")
-    return all_ok
+    if failures:
+        raise RuntimeError("、".join(failures))
+    return True
 
 
 def main() -> int:

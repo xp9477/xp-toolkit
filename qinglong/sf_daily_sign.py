@@ -13,7 +13,7 @@ env:
 - 可选 user_agent、account_name（显示名）和 skip_tasks（默认 false，仅签到和查积分时设为 true）。
 - 迁移上游 token.json 时取 sf 对象的内容，旧版 cookies、user_id 需换成 sign。请勿公开凭据。
 - 合并四个渠道的任务，执行日常和每周浏览任务。寄件、连签、积分活动仅在达标后领奖。
-- 北京时间 22 点这一轮无新增积分时静默，早间通知和失败告警照常。
+- 早晚两轮成功时仅记录日志。所有失败账号在本轮结束后合并通知。
 - 登录、签到或积分任务失败时返回非零退出码。积分余额仅供展示，查询失败不影响签到。
 
 移植自 https://github.com/Cat-zaizai/ZaiZaiCat-Checkin/tree/ee63c5d4e66f2dd53cf4907f8a62eb60d59a37dc/script/sf
@@ -49,13 +49,12 @@ import json
 import random
 import re
 import time
-from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
 import notify
 import requests
-from common import parse_bool, require_fields, run_account_scripts, safe_notify
+from common import parse_bool, require_fields, run_account_scripts
 
 ORIGIN = "https://mcs-mimp-web.sf-express.com"
 LOGIN = "/mcs-mimp/share/app/shareLogin"
@@ -306,7 +305,7 @@ class SFClient:
             )
         return self.request(operation, "POST", path, headers=headers, json=body)
 
-    def check_in(self) -> tuple[str, int]:
+    def check_in(self) -> str:
         data = self.post("签到", SIGN, {"comeFrom": "vioin", "channelFrom": "SFAPP"})
         state = str(data.get("hasFinishSign")) if isinstance(data, dict) else ""
         if state not in ("0", "1", "2"):
@@ -323,7 +322,6 @@ class SFClient:
                 raise ApiError("签到补领未返回奖励")
         if data.get("countDay") is not None:
             status += f"，连续 {number(data['countDay'], '签到天数')} 天"
-        points = 0
         if state != "1" and isinstance(packages, list) and packages:
             status += f"，礼包 {len(packages)} 个"
             points = sign_points(packages)
@@ -334,7 +332,7 @@ class SFClient:
                     print(
                         f"签到礼包 {package['commodityName']}，有效期至 {package.get('invalidDate') or '未知'}"
                     )
-        return status, points
+        return status
 
     def task_body(self, channel: str) -> dict:
         return {"channelType": channel, "deviceId": self.device_id}
@@ -385,7 +383,7 @@ class SFClient:
             amount = task.get("awardIntegral")
         return number(amount, "待领奖励积分") if amount is not None else None
 
-    def daily_tasks(self) -> tuple[str, list[str], bool]:
+    def daily_tasks(self) -> tuple[str, list[str]]:
         tasks, failures = self.collect_tasks()
         completed = points = skipped = pending_shipping = claimed = 0
         claimed_points = shipping_points = pending_streaks = 0
@@ -461,7 +459,7 @@ class SFClient:
             report += f"，保留 {pending_streaks} 项连签任务"
         if skipped:
             report += f"，跳过 {skipped} 项无任务代码的任务"
-        return report, failures, points + claimed_points + shipping_points > 0
+        return report, failures
 
     def balance(self) -> int:
         data = self.post("查询积分", BALANCE, {})
@@ -471,7 +469,7 @@ class SFClient:
 
 
 class Script:
-    def __init__(self, account: dict, *, evening: bool = False):
+    def __init__(self, account: dict):
         if bool(account.get("sign")) == bool(account.get("session_id")):
             raise ValueError("sign 和 session_id 必须且只能填写一个")
         credential = "session_id" if account.get("session_id") else "sign"
@@ -491,7 +489,6 @@ class Script:
         ):
             raise ValueError("session_id 格式无效，请仅填写 sessionId 的值")
         self.account = account
-        self.evening = evening
         self.name = (
             account.get("name")
             or account.get("account_name")
@@ -509,54 +506,42 @@ class Script:
             client = SFClient(self.account, session)
             try:
                 client.login()
-                sign_report, sign_points_earned = client.check_in()
-                report = [sign_report]
-                print(report[0])
+                print(client.check_in())
             except ApiError as exc:
                 self.last_error = str(exc)
                 return False
 
             failures = []
-            received_reward = sign_points_earned > 0
             if not self.skip_tasks:
                 time.sleep(random.uniform(2, 5))
                 try:
-                    tasks, failures, task_reward = client.daily_tasks()
-                    received_reward |= task_reward
+                    tasks, failures = client.daily_tasks()
                     print(tasks)
-                    report.append(tasks)
                 except ApiError as exc:
                     failures.append(str(exc))
             try:
                 after = client.balance()
                 before = client.initial_balance
                 if before is None:
-                    report.append(f"可用积分 {after}")
+                    print(f"可用积分 {after}")
                 else:
                     delta = after - before
-                    received_reward = delta > 0
-                    report.append(f"本次净增 {delta:+d} 积分，余额 {before} → {after}")
+                    print(f"本次净增 {delta:+d} 积分，余额 {before} → {after}")
             except ApiError as exc:
-                report.append(f"积分查询不可用（{exc}）")
-            print(report[-1])
+                print(f"积分查询不可用（{exc}）")
 
         if failures:
             self.last_error = "、".join(failures)
             return False
-        if self.evening and not received_reward:
-            print("晚间未领取积分，跳过成功推送")
-            return True
-        safe_notify(notify, "顺丰速运每日任务", f"[{self.name}] " + "，".join(report))
         return True
 
 
 def main() -> int:
     first = True
-    evening = datetime.now(timezone(timedelta(hours=8))).hour == 22
 
     def create_script(account: dict) -> Script:
         nonlocal first
-        script = Script(account, evening=evening)
+        script = Script(account)
         if not first:
             time.sleep(random.uniform(3, 8))
         first = False

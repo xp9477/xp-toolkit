@@ -272,7 +272,7 @@ def require_fields(data: dict[str, Any], *fields: str) -> None:
 
 def account_display_name(account: dict[str, Any], index: int) -> str:
     """生成账号展示名。"""
-    for key in ("username", "name", "uid", "phone"):
+    for key in ("name", "account_name", "username", "uid", "phone"):
         value = account.get(key)
         if value:
             return str(value)
@@ -310,13 +310,8 @@ def build_failure_notification(summary: RunSummary) -> str:
         f"失败: {summary.failure_count}/{summary.total_count}",
     ]
 
-    names = summary.failure_names()
-    if names:
-        lines.append(f"失败项: {names}")
-
-    first_error = summary.first_error
-    if first_error:
-        lines.append(f"首个错误: {first_error}")
+    for record in summary.failures:
+        lines.append(f"[{record.display_name}] {record.error}")
 
     return "\n".join(lines)
 
@@ -327,6 +322,9 @@ def _finalize_run(
     success_count: int,
     failures: list[FailureRecord],
     notify_module: Any,
+    *,
+    reminders: list[str] | None = None,
+    reminder_title: str = "",
 ) -> RunSummary:
     summary = RunSummary(
         script_name=get_script_env_name(file_path),
@@ -336,12 +334,16 @@ def _finalize_run(
     )
 
     print(f"执行完成: {summary.success_count}/{summary.total_count} 个成功")
-    if summary.failure_count:
-        safe_notify(
-            notify_module,
-            f"{summary.script_name} 执行失败",
-            build_failure_notification(summary),
-        )
+    sections = []
+    if failures:
+        sections.append(build_failure_notification(summary))
+    if reminders:
+        if failures:
+            sections.append(reminder_title)
+        sections.append("\n".join(reminders))
+    if sections:
+        title = f"{summary.script_name} 执行失败" if failures else reminder_title
+        safe_notify(notify_module, title, "\n\n".join(sections))
     return summary
 
 
@@ -410,11 +412,13 @@ def run_account_scripts(
     script_factory: Callable[[dict[str, Any]], Any],
     *,
     notify_module: Any = None,
+    reminder_title: str = "",
 ) -> RunSummary:
     """
     统一执行账号脚本。
 
     script_factory 返回的对象需要实现 run()，并以 False 表示失败。
+    仅显式指定 reminder_title 时收集成功账号的 reminder，与失败信息合并推送。
     """
     try:
         accounts = load_accounts(file_path)
@@ -423,6 +427,7 @@ def run_account_scripts(
 
     success_count = 0
     failures: list[FailureRecord] = []
+    reminders: list[str] = []
 
     for index, account in enumerate(accounts, 1):
         display_name = account_display_name(account, index)
@@ -448,6 +453,8 @@ def run_account_scripts(
             continue
 
         success_count += 1
+        if reminder_title and (message := getattr(runner, "reminder", "")):
+            reminders.append(f"[{display_name}] {message}")
 
     return _finalize_run(
         file_path,
@@ -455,6 +462,8 @@ def run_account_scripts(
         success_count=success_count,
         failures=failures,
         notify_module=notify_module,
+        reminders=reminders,
+        reminder_title=reminder_title,
     )
 
 

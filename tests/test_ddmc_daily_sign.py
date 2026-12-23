@@ -108,7 +108,7 @@ class DdmcScriptFlowTests(unittest.TestCase):
         script.client = client
         return client
 
-    @patch.object(dd, "safe_notify")
+    @patch.object(dd.notify, "send")
     @patch.object(dd.time, "sleep")
     def test_completes_sign_in_and_browse_missions(self, _sleep, _notify):
         script = build_script()
@@ -131,6 +131,7 @@ class DdmcScriptFlowTests(unittest.TestCase):
         )
 
         self.assertTrue(script.run())
+        _notify.assert_not_called()
         self.assertEqual(client.points.call_count, 3)
         self.assertEqual(client.claim_mission.call_count, 2)
         self.assertEqual(client.report_mission.call_count, 2)
@@ -142,7 +143,7 @@ class DdmcScriptFlowTests(unittest.TestCase):
         self.assertEqual(second_report["page_id"], "PAGE_NEW_FlASHSALE_V3")
         self.assertEqual(second_report["mission_type"], "promo_scan")
 
-    @patch.object(dd, "safe_notify")
+    @patch.object(dd.notify, "send")
     @patch.object(dd.time, "sleep")
     def test_pending_mission_after_report_fails(self, _sleep, _notify):
         script = build_script()
@@ -153,7 +154,7 @@ class DdmcScriptFlowTests(unittest.TestCase):
         self.assertFalse(script.run())
         self.assertIn("未完成", script.last_error or "")
 
-    @patch.object(dd, "safe_notify")
+    @patch.object(dd.notify, "send")
     @patch.object(dd.time, "sleep")
     def test_claim_rejected_still_reports_and_succeeds_when_verified(
         self, _sleep, _notify
@@ -165,7 +166,7 @@ class DdmcScriptFlowTests(unittest.TestCase):
 
         self.assertTrue(script.run())
 
-    @patch.object(dd, "safe_notify")
+    @patch.object(dd.notify, "send")
     @patch.object(dd.time, "sleep")
     def test_claim_only_mission_is_claimed_without_report(self, _sleep, _notify):
         script = build_script()
@@ -180,7 +181,7 @@ class DdmcScriptFlowTests(unittest.TestCase):
         client.report_mission.assert_not_called()
         self.assertTrue(any("已领取" in item for item in script._done))
 
-    @patch.object(dd, "safe_notify")
+    @patch.object(dd.notify, "send")
     @patch.object(dd.time, "sleep")
     def test_claim_only_mission_without_instance_is_skipped(self, _sleep, _notify):
         script = build_script()
@@ -193,7 +194,7 @@ class DdmcScriptFlowTests(unittest.TestCase):
         self.assertTrue(script.run())
         client.claim_mission.assert_not_called()
 
-    @patch.object(dd, "safe_notify")
+    @patch.object(dd.notify, "send")
     @patch.object(dd.time, "sleep")
     def test_claim_only_failure_does_not_fail_run(self, _sleep, _notify):
         script = build_script()
@@ -203,14 +204,14 @@ class DdmcScriptFlowTests(unittest.TestCase):
 
         self.assertTrue(script.run())
 
-    @patch.object(dd, "safe_notify")
+    @patch.object(dd.notify, "send")
     @patch.object(dd.time, "sleep")
     def test_no_pending_tasks_succeeds(self, _sleep, _notify):
         script = build_script()
         self._client(script, points=[100, 100, 100], missions=[[], []])
         self.assertTrue(script.run())
 
-    @patch.object(dd, "safe_notify")
+    @patch.object(dd.notify, "send")
     @patch.object(dd.time, "sleep")
     def test_login_expired_fails_with_clear_error(self, _sleep, _notify):
         script = build_script()
@@ -234,7 +235,7 @@ class DdmcScriptFlowTests(unittest.TestCase):
         client.points.side_effect = [100, 100]
         script.client = client
 
-        with patch.object(dd, "safe_notify"):
+        with patch.object(dd.notify, "send"):
             self.assertTrue(script.run())
         client.sign_in.assert_not_called()
         client.welfare_missions.assert_not_called()

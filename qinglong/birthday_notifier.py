@@ -10,7 +10,6 @@ from datetime import datetime, time
 
 import notify
 from common import load_accounts, run_single_script
-from lunardate import LunarDate
 
 DEFAULT_TARGET_INTERVALS = [0, 1, 3, 5]
 
@@ -40,6 +39,9 @@ def check_birthdays():
         display_month, display_day = m, d
         if n_type == "lunar":
             if y:
+                # 在公共运行器内导入，缺依赖时也能发出失败通知。
+                from lunardate import LunarDate
+
                 birth_lunar = LunarDate.from_solar_date(y, m, d)
                 display_month, display_day = birth_lunar.month, birth_lunar.day
                 for check_year in [today.year - 1, today.year, today.year + 1]:

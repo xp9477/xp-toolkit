@@ -7,7 +7,7 @@ env:
 - `hdl`: 每行一个 JSON 对象，字段 `username`, `openId`, `uid`
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import notify
 import requests
@@ -21,6 +21,8 @@ class HdlClient:
     def __init__(self, openId: str, uid: str, session=None):
         self.openId = openId
         self.uid = uid
+        self.reminder = ""
+        self.last_error = ""
         self.session = session if session is not None else requests.Session()
         self.headers = {
             "content-type": "application/json",
@@ -85,7 +87,7 @@ class HdlClient:
             or not token.strip()
         ):
             print("登录业务响应未确认成功，账号可能已失效")
-            notify.send("海底捞", "登录失败，账号可能已失效")
+            self.last_error = "登录失败，账号可能已失效"
             return False
         self.headers["_HAIDILAO_APP_TOKEN"] = token
         return True
@@ -129,6 +131,7 @@ class HdlClient:
             print("已签到过了")
             return True
         print("签到业务响应未确认成功")
+        self.last_error = "签到业务响应未确认成功"
         return False
 
     def queryFragment(self):
@@ -142,13 +145,11 @@ class HdlClient:
         print("碎片：", total, "活动结束时间：", expire_date)
         if expire_date:
             try:
-                expires_soon = (
-                    datetime.strptime(expire_date, "%Y-%m-%d %H:%M:%S") - datetime.now()
-                ).days <= 2
-            except ValueError:
-                expires_soon = False
-            if expires_soon:
-                notify.send("海底捞碎片到期提醒", f"剩余{total}碎片将在2天内过期")
+                remaining = datetime.strptime(expire_date, "%Y-%m-%d %H:%M:%S") - datetime.now()
+                if timedelta(0) < remaining <= timedelta(days=2) and int(total) > 0:
+                    self.reminder = f"剩余 {total} 碎片将在2天内过期"
+            except (TypeError, ValueError):
+                print("无法判断碎片到期时间或数量")
         return True
 
     def run(self):
@@ -177,20 +178,28 @@ class Script:
         self.uid = account.get("uid", "")
         require_fields(account, "openId", "uid")
         self.client = HdlClient(openId=self.openId, uid=self.uid)
+        self.reminder = ""
+        self.last_error = ""
 
     def run(self):
         """执行脚本逻辑"""
         if self.username:
             print(f"\n账号 [{self.username}]")
         try:
-            return self.client.run()
+            result = self.client.run()
+            self.reminder = self.client.reminder
+            self.last_error = self.client.last_error
+            return result
         except Exception as e:
             print(f"执行失败: {e}")
+            self.last_error = f"海底捞请求失败 ({type(e).__name__})"
             return False
 
 
 def main() -> int:
-    summary = run_account_scripts(__file__, Script, notify_module=notify)
+    summary = run_account_scripts(
+        __file__, Script, notify_module=notify, reminder_title="海底捞碎片到期提醒"
+    )
     return summary.exit_code
 
 

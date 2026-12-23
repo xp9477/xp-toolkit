@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import sys
 import time
@@ -175,7 +177,10 @@ class BydProtocolTests(unittest.TestCase):
 
 
 class BydScriptFlowTests(unittest.TestCase):
-    @patch.object(bs, "safe_notify")
+    def setUp(self):
+        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    @patch.object(bs.notify, "send")
     def test_already_signed_skips_sign_in(self, mock_notify):
         script = build_script()
         client = MagicMock()
@@ -184,10 +189,9 @@ class BydScriptFlowTests(unittest.TestCase):
 
         self.assertTrue(script.run())
         client.sign_in.assert_not_called()
-        mock_notify.assert_called_once()
-        self.assertIn("已签到", mock_notify.call_args.args[2])
+        mock_notify.assert_not_called()
 
-    @patch.object(bs, "safe_notify")
+    @patch.object(bs.notify, "send")
     def test_signs_then_verifies_calendar(self, mock_notify):
         script = build_script()
         client = MagicMock()
@@ -205,11 +209,12 @@ class BydScriptFlowTests(unittest.TestCase):
         self.assertTrue(script.run())
         client.sign_in.assert_called_once_with()
         self.assertEqual(client.get_sign_calendar.call_count, 2)
-        content = mock_notify.call_args.args[2]
+        mock_notify.assert_not_called()
+        content = self.output.getvalue()
         self.assertIn("签到成功", content)
         self.assertIn("获得 2 积分", content)
 
-    @patch.object(bs, "safe_notify")
+    @patch.object(bs.notify, "send")
     def test_duplicate_response_counts_as_success(self, mock_notify):
         script = build_script()
         client = MagicMock()
@@ -225,9 +230,10 @@ class BydScriptFlowTests(unittest.TestCase):
         script.client = client
 
         self.assertTrue(script.run())
-        self.assertIn("重复签到", mock_notify.call_args.args[2])
+        mock_notify.assert_not_called()
+        self.assertIn("重复签到", self.output.getvalue())
 
-    @patch.object(bs, "safe_notify")
+    @patch.object(bs.notify, "send")
     def test_fails_when_verification_calendar_still_unsigned(self, _mock_notify):
         script = build_script()
         client = MagicMock()
@@ -245,7 +251,7 @@ class BydScriptFlowTests(unittest.TestCase):
         self.assertFalse(script.run())
         self.assertIn("未确认", script.last_error or "")
 
-    @patch.object(bs, "safe_notify")
+    @patch.object(bs.notify, "send")
     def test_api_error_marks_failure(self, _mock_notify):
         script = build_script()
         client = MagicMock()
