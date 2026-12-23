@@ -1,5 +1,6 @@
 """
-青龙任务 Webhook。
+name: Webhook 服务
+description: 青龙任务 Webhook
 
 环境变量 ``webhook_server`` 示例：
 {"bind":"0.0.0.0","port":8001,"token":"至少16位随机值","script":"check_ip.py"}

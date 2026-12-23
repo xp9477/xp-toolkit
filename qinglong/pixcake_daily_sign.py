@@ -1,5 +1,5 @@
 """
-name: 像素蛋糕每日签到
+name: 像素蛋糕签到
 cron: 15 9 * * *
 description: 像素蛋糕 (PixCake) 积分任务每日自动签到，支持青龙环境变量与本地 macOS 自动凭证探测
 

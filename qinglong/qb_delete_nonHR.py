@@ -1,5 +1,5 @@
 """
-name: qBittorrent 删除非 CHDBits HR 种子
+name: qBittorrent 种子清理
 cron: 0 * * * *
 description: 检查已整理标签中不包含 CHDBits tracker 或无 HR 的种子，自动清理种子及下载文件
 

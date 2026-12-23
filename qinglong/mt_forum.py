@@ -1,5 +1,5 @@
 """
-name: MT论坛签到
+name: MT 论坛签到
 cron: 0 8 * * *
 description: MT论坛每日账号密码登录签到 (bbs.binmt.cc)
 

@@ -1,5 +1,6 @@
 """
-仓库公共工具。
+name: 公共工具
+description: 仓库公共工具
 
 职责：
 1. 以脚本文件名作为环境变量名加载配置
@@ -160,6 +161,19 @@ def get_script_env_name(file_path: str | os.PathLike[str]) -> str:
             name = stem
             continue
         return name
+
+
+def get_script_title(file_path: str | os.PathLike[str]) -> str:
+    """通知沿用青龙脚本头的 name，环境变量仍按文件名读取。"""
+    try:
+        with Path(file_path).open(encoding="utf-8-sig") as source:
+            if source.readline().strip() in ('"""', "'''"):
+                key, _, title = source.readline().partition(":")
+                if key.strip() == "name" and title.strip():
+                    return title.strip()
+    except (OSError, UnicodeError):
+        pass
+    return get_script_env_name(file_path)
 
 
 def get_env(key: str, default: str | None = None, required: bool = False) -> str | None:
@@ -327,7 +341,7 @@ def _finalize_run(
     reminder_title: str = "",
 ) -> RunSummary:
     summary = RunSummary(
-        script_name=get_script_env_name(file_path),
+        script_name=get_script_title(file_path),
         total_count=total_count,
         success_count=success_count,
         failures=failures,

@@ -300,7 +300,9 @@ class SFTests(unittest.TestCase):
             1,
         )
         self.notify.assert_called_once()
+        self.assertEqual(self.notify.call_args.args[0], "顺丰速运签到 执行失败")
         body = self.notify.call_args.args[1]
+        self.assertIn("脚本: 顺丰速运签到", body)
         self.assertIn("[A] 签到状态缺失", body)
         self.assertIn("[B] 渠道 1", body)
         self.assertNotIn("private", body)

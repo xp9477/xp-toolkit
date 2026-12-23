@@ -1,5 +1,5 @@
 """
-name: 海底捞
+name: 海底捞签到
 cron: 10 0 * * *
 description: 海底捞小程序签到
 

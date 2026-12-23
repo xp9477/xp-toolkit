@@ -76,6 +76,15 @@ class SecurityConfigTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_title_and_environment_key_are_independent(self):
+        path = ROOT / "qinglong" / "sf_daily_sign.py"
+        self.assertEqual(common.get_script_title(path), "顺丰速运签到")
+        self.assertEqual(common.get_script_env_name(path), "sf_daily_sign")
+
+    def test_title_falls_back_to_filename(self):
+        self.assertEqual(common.get_script_title(__file__), "test_common")
+        self.assertEqual(common.get_script_title("missing.py.tmp"), "missing")
+
     def test_false_result_is_failure(self):
         class Script:
             def __init__(self, account):

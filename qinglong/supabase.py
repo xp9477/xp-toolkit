@@ -1,5 +1,5 @@
 """
-name: Supabase Keepalive
+name: Supabase 保活
 cron: 0 */6 * * *
 description: 请求 Supabase REST API 保持项目活跃
 
