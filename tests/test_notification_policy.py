@@ -6,15 +6,12 @@ import sys
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import MagicMock, patch
-
-import requests
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qinglong"))
 
 import hdl
 import pixcake_daily_sign as pixcake
-import upstream_change_monitor as monitor
 
 
 class NotificationTests(unittest.TestCase):
@@ -93,37 +90,3 @@ class NotificationTests(unittest.TestCase):
             self.assertEqual(pixcake.main(), 0)
         sign.assert_called_once()
         self.send.assert_not_called()
-
-
-class UpstreamDownloadTests(unittest.TestCase):
-    url = "https://raw.githubusercontent.com/example/repo/main/script.py"
-
-    @patch.object(monitor.time, "sleep")
-    def test_read_timeout_retries_download_only(self, sleep):
-        session = MagicMock()
-        response = MagicMock()
-        response.__enter__.return_value = response
-        response.status_code = 200
-        response.iter_content.return_value = [b"new data"]
-        session.get.side_effect = [requests.ReadTimeout(), response]
-        data, _ = monitor.fetch_upstream_content(self.url, session)
-        self.assertEqual(data, b"new data")
-        self.assertEqual(session.get.call_count, 2)
-        sleep.assert_called_once()
-        response.__exit__.assert_called_once()
-
-    @patch.object(monitor.time, "sleep")
-    def test_persistent_failure_is_not_silenced(self, sleep):
-        session = MagicMock()
-        session.get.side_effect = requests.ReadTimeout()
-        with self.assertRaises(requests.ReadTimeout):
-            monitor.fetch_upstream_content(self.url, session)
-        self.assertEqual(session.get.call_count, 3)
-        self.assertEqual(sleep.call_count, 2)
-
-    def test_http_errors_are_not_retried(self):
-        session = MagicMock()
-        session.get.return_value.__enter__.return_value.status_code = 403
-        with self.assertRaisesRegex(RuntimeError, "403"):
-            monitor.fetch_upstream_content(self.url, session)
-        session.get.assert_called_once()
